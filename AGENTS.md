@@ -33,7 +33,6 @@ MAMEXrd/
 ├── main.py                    # Punto de entrada principal
 ├── requirements.txt           # Dependencias de Python
 ├── AGENTS.md                  # Reglas e instrucciones para Agentes AI
-├── Contexto.md                # Blueprint y contexto del proyecto
 ├── docs/                      # Arquitectura y documentación técnica
 ├── core/                      # Lógica de negocio y backend
 │   ├── __init__.py
