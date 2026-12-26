@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.3 (2026-12-26)
+
+- Rendimiento: búsqueda y selección con debounce, iconos y medios cargados en segundo plano con caché acotada, índice de `history.dat`/`mameinfo.dat` persistido en SQLite e importación en streaming de `-listxml`.
+- El catálogo se reimporta solo cuando cambia el ejecutable de MAME (huella del core).
+- Favoritos portables: sincronización con `folders/Favorites.ini`, diálogo de conflictos (combinar / usar Favorites.ini / mantener la lista de MAMEXrd / decidir después), copias de seguridad y recuperación ante archivos inválidos.
+- Nueva columna **Region** (con regiones múltiples), carpeta de Regiones en el Folder List y navegación con las flechas del teclado.
+- Columnas redimensionables con anchuras persistentes, alineación coherente y guías punteadas sutiles.
+- Los juegos padre desplegados/contraídos se recuerdan entre sesiones.
+- F5 (Audit) muestra una animación de progreso y ignora pulsaciones repetidas mientras escanea.
+- Sistema de temas (Options > Theme) y tema oscuro unificado entre Windows 10 y 11.
+- Ejecutable único `MAMEXrd.exe` (Nuitka `--onefile`), sin DLLs sueltas.
+
 ## v0.2 (2026-09-26)
 
 - Detección automática de `mame.exe` mejorada, con opción de reconfigurar la ruta manualmente.

@@ -4,8 +4,9 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtCore import Qt, QPoint
 from utils.app_icon import get_app_icon
+from ui.styles import current_colors
 
-MAMEXRD_VERSION = "v0.2"
+MAMEXRD_VERSION = "v0.3"
 
 
 class AboutDialog(QDialog):
@@ -17,20 +18,22 @@ class AboutDialog(QDialog):
         self.setFixedSize(500, 480)
         self._drag_pos = QPoint()
 
-        self.setStyleSheet("""
-            QDialog { background-color: #1a1d29; border: 1px solid #333852; border-radius: 10px; }
-            QLabel { color: #e1e4ed; }
-            QLabel a { color: #8b8ff8; }
-            QPushButton {
-                background-color: #6366f1;
+        c = current_colors()
+        self.setStyleSheet(f"""
+            QDialog {{ background-color: {c.bg_panel}; border: 1px solid {c.border_light}; border-radius: 10px; }}
+            QLabel {{ color: {c.text}; }}
+            QLabel a {{ color: {c.accent_light}; }}
+            QPushButton {{
+                background-color: {c.accent_dark};
                 color: #ffffff;
                 border: none;
                 border-radius: 6px;
                 padding: 6px 22px;
                 font-weight: bold;
-            }
-            QPushButton:hover { background-color: #7577f5; }
+            }}
+            QPushButton:hover {{ background-color: {c.accent}; }}
         """)
+        self._title_bar_color = c.accent_dark
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -41,7 +44,7 @@ class AboutDialog(QDialog):
     def _build_title_bar(self) -> QWidget:
         bar = QWidget()
         bar.setFixedHeight(40)
-        bar.setStyleSheet("background-color: #6366f1; border-top-left-radius: 10px; border-top-right-radius: 10px;")
+        bar.setStyleSheet(f"background-color: {self._title_bar_color}; border-top-left-radius: 10px; border-top-right-radius: 10px;")
 
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(14, 0, 8, 0)

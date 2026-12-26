@@ -61,6 +61,15 @@ class ConfigManager:
         # Las rutas derivadas del ejecutable anterior ya no son válidas.
         PathHelper.invalidate_cache()
 
+    def get_theme(self) -> str:
+        """Obtiene el id del tema visual guardado (vacío si nunca se eligió uno)."""
+        return self.config.get("General", "theme", fallback="")
+
+    def set_theme(self, theme_id: str):
+        """Guarda el id del tema visual elegido."""
+        self.config["General"]["theme"] = theme_id
+        self.save_config()
+
     def get_window_geometry(self) -> Optional[bytes]:
         """Obtiene la geometría (posición/tamaño) guardada de la ventana principal."""
         raw = self.config.get("Window", "geometry", fallback="")
@@ -123,6 +132,16 @@ class ConfigManager:
         if "Table" not in self.config:
             self.config["Table"] = {}
         self.config["Table"]["column_widths"] = ",".join(str(width) for width in widths)
+        self.save_config()
+
+    def get_expanded_roms(self) -> List[str]:
+        raw = self.config.get("Table", "expanded_roms", fallback="")
+        return [name.strip() for name in raw.split(",") if name.strip()]
+
+    def set_expanded_roms(self, rom_names: List[str]):
+        if "Table" not in self.config:
+            self.config["Table"] = {}
+        self.config["Table"]["expanded_roms"] = ",".join(rom_names)
         self.save_config()
 
     def get_last_media_tab(self) -> int:

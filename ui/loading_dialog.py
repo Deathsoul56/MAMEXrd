@@ -1,6 +1,7 @@
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QPainter, QPen, QColor
 from PyQt6.QtWidgets import QDialog, QVBoxLayout, QLabel, QProgressBar, QWidget
+from ui.styles import current_colors
 
 
 class SpinnerWidget(QWidget):
@@ -27,7 +28,7 @@ class SpinnerWidget(QWidget):
         for i in range(dots):
             fade = ((i * 30 + self._angle) % 360) / 360
             opacity = 1.0 - fade
-            color = QColor("#6366f1")
+            color = QColor(current_colors().accent)
             color.setAlphaF(max(0.15, opacity))
             pen = QPen(color)
             pen.setWidth(3)
@@ -48,16 +49,17 @@ class LoadingDialog(QDialog):
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self.setFixedSize(360, 130)
-        self.setStyleSheet("""
-            QDialog { background-color: #1a1d29; border: 1px solid #333852; border-radius: 10px; }
-            QLabel { color: #e1e4ed; font-size: 10pt; }
-            QProgressBar {
-                background-color: #202436;
-                border: 1px solid #333852;
+        c = current_colors()
+        self.setStyleSheet(f"""
+            QDialog {{ background-color: {c.bg_panel}; border: 1px solid {c.border_light}; border-radius: 10px; }}
+            QLabel {{ color: {c.text}; font-size: 10pt; }}
+            QProgressBar {{
+                background-color: {c.bg_elevated};
+                border: 1px solid {c.border_light};
                 border-radius: 6px;
                 height: 8px;
-            }
-            QProgressBar::chunk { background-color: #6366f1; border-radius: 6px; }
+            }}
+            QProgressBar::chunk {{ background-color: {c.accent}; border-radius: 6px; }}
         """)
 
         layout = QVBoxLayout(self)

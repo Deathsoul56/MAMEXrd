@@ -1,10 +1,10 @@
 from PyQt6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLineEdit,
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLineEdit,
     QPushButton, QLabel, QHeaderView, QMessageBox, QToolBar, QMenu, QStatusBar,
     QInputDialog
 )
-from PyQt6.QtCore import Qt, QItemSelection, QTimer
-from PyQt6.QtGui import QAction, QIcon
+from PyQt6.QtCore import Qt, QItemSelection, QTimer, QElapsedTimer
+from PyQt6.QtGui import QAction, QActionGroup, QIcon
 from pathlib import Path
 from typing import Optional
 
@@ -24,6 +24,7 @@ from ui.settings_dialog import MAMESettingsDialog
 from ui.game_settings_dialog import GameSettingsDialog
 from ui.loading_dialog import LoadingDialog
 from ui.about_dialog import AboutDialog
+from ui.styles import THEMES, DEFAULT_THEME_ID, apply_theme, is_valid_theme_id
 from utils.path_helper import PathHelper
 from utils.config_manager import ConfigManager
 from utils.game_regions import get_region_label, get_regions_for_title
@@ -37,6 +38,7 @@ class MainWindow(QMainWindow):
     SEARCH_DEBOUNCE_MS = 120
     SELECTION_DEBOUNCE_MS = 80
     DEFAULT_COLUMN_WIDTHS = (280, 95, 60, 135, 105, 150, 60, 90)
+    AUDIT_MIN_DIALOG_MS = 700
 
     def __init__(self):
         super().__init__()
@@ -136,6 +138,7 @@ class MainWindow(QMainWindow):
         """Guarda posición, tamaño y layout de docks antes de cerrar la ventana."""
         self.config_manager.set_window_geometry(bytes(self.saveGeometry()))
         self.config_manager.set_window_state(bytes(self.saveState()))
+        self.config_manager.set_expanded_roms(self.table_view.expanded_roms)
         self.config_manager.set_table_column_widths([
             self.table_view.columnWidth(column)
             for column in range(self.table_model.columnCount())
@@ -217,11 +220,33 @@ class MainWindow(QMainWindow):
         core_settings_act.triggered.connect(self._on_open_core_settings)
         options_menu.addAction(core_settings_act)
 
+        options_menu.addSeparator()
+        self._init_theme_menu(options_menu)
         # Menú Help
         help_menu = menubar.addMenu("Help")
         about_act = QAction("About MAMEXrd", self)
         about_act.triggered.connect(self._on_about)
         help_menu.addAction(about_act)
+
+    def _init_theme_menu(self, options_menu: QMenu):
+        """Submenú Options > Theme: se despliega al pasar el mouse y marca el tema activo."""
+        saved_theme = self.config_manager.get_theme()
+        current_theme = saved_theme if is_valid_theme_id(saved_theme) else DEFAULT_THEME_ID
+
+        theme_menu = options_menu.addMenu("🎨 Theme")
+        self.theme_action_group = QActionGroup(self)
+        self.theme_action_group.setExclusive(True)
+        for theme_id, theme_name in THEMES:
+            action = QAction(theme_name, self)
+            action.setCheckable(True)
+            action.setChecked(theme_id == current_theme)
+            action.triggered.connect(lambda _checked=False, tid=theme_id: self._on_theme_selected(tid))
+            self.theme_action_group.addAction(action)
+            theme_menu.addAction(action)
+
+    def _on_theme_selected(self, theme_id: str):
+        apply_theme(QApplication.instance(), theme_id)
+        self.config_manager.set_theme(theme_id)
 
     def _init_toolbar(self):
         toolbar = QToolBar("Main Toolbar")
@@ -287,6 +312,7 @@ class MainWindow(QMainWindow):
             widths = self.DEFAULT_COLUMN_WIDTHS
         for column, width in enumerate(widths):
             self.table_view.setColumnWidth(column, width)
+        self.table_view._expanded_roms = set(self.config_manager.get_expanded_roms())
         self.table_view.custom_folders_provider = self.db_manager.get_custom_folders
 
         self.setCentralWidget(self.table_view)
@@ -479,7 +505,18 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, f"Properties - {rom_name}", info)
 
     def _on_audit_roms(self):
+        running_scan = getattr(self, "scan_thread", None)
+        if running_scan and running_scan.isRunning():
+            self.statusbar.showMessage("A ROM scan is already running.", 3000)
+            return
         self.statusbar.showMessage("Scanning roms/ folder...")
+        self.audit_btn.setEnabled(False)
+        self._audit_dialog_elapsed = None
+        if self.loading_dialog is None:
+            self.loading_dialog = LoadingDialog(self, "Scanning ROMs...\nChecking the roms/ folder.")
+            self.loading_dialog.show()
+            self._audit_dialog_elapsed = QElapsedTimer()
+            self._audit_dialog_elapsed.start()
         self.scan_thread = ROMScannerThread(self.db_manager)
         self.scan_thread.scan_finished.connect(self._on_audit_finished)
         self.scan_thread.start()
@@ -489,7 +526,18 @@ class MainWindow(QMainWindow):
         self.table_model.clear_icon_cache()
         self.media_dock.refresh_media()
         self._load_games()
-        self._close_loading_dialog()
+        self.audit_btn.setEnabled(True)
+        elapsed = getattr(self, "_audit_dialog_elapsed", None)
+        self._audit_dialog_elapsed = None
+        remaining = self.AUDIT_MIN_DIALOG_MS - elapsed.elapsed() if elapsed else 0
+        if remaining > 0:
+            dialog = self.loading_dialog
+            QTimer.singleShot(
+                remaining,
+                lambda: self._close_loading_dialog() if self.loading_dialog is dialog else None,
+            )
+        else:
+            self._close_loading_dialog()
 
     def _on_import_full_romset(self):
         running_import = getattr(self, "import_thread", None)

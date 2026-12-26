@@ -385,6 +385,14 @@ class GameTableView(QTreeView):
         super().setModel(model)
         model.modelReset.connect(self._restore_expanded)
 
+    @property
+    def expanded_roms(self) -> List[str]:
+        return sorted(self._expanded_roms)
+
+    def set_expanded_roms(self, rom_names) -> None:
+        self._expanded_roms = {name for name in rom_names if name}
+        self._restore_expanded()
+
     def _on_node_expanded(self, index: QModelIndex):
         game = self.model().get_game(index) if self.model() else None
         if game:
