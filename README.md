@@ -63,6 +63,12 @@ MAMEXrd/
 
 Más detalles de arquitectura en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) y del alcance del MVP en [docs/MVP_SPECIFICATION.md](docs/MVP_SPECIFICATION.md).
 
+## Política de firma de código
+
+Los ejecutables publicados en [Releases](https://github.com/Deathsoul56/MAMEXrd/releases) se compilan en GitHub Actions a partir de este repositorio y se firman con un certificado proporcionado por la [SignPath Foundation](https://signpath.org/). Solo se firman binarios generados por el workflow `.github/workflows/release.yml`.
+
+MAMEXrd no recopila ni envía datos personales. Todo lo que genera (caché, configuración) se guarda en la carpeta local donde se ejecuta.
+
 ## Licencia
 
 Distribuido bajo licencia MIT. Ver [LICENSE](LICENSE) para más información.

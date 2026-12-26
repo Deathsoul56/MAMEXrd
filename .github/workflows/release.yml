@@ -1,0 +1,118 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "V*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      unsigned-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Build MAMEXrd.exe with Nuitka
+        run: >
+          python -m nuitka --standalone --onefile --enable-plugin=pyqt6
+          --windows-console-mode=disable --windows-icon-from-ico=resources\MAMEX.ico
+          --output-dir=build --output-filename=MAMEXrd.exe --assume-yes-for-downloads main.py
+
+      - name: Upload unsigned executable
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: MAMEXrd-unsigned
+          path: build/MAMEXrd.exe
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    runs-on: windows-latest
+    # Solo se firma si SignPath esta configurado (variable y secreto del repo).
+    if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    steps:
+      - name: Submit signing request to SignPath
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'MAMEXrd' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ needs.build.outputs.unsigned-artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Upload signed executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: MAMEXrd-signed
+          path: signed/MAMEXrd.exe
+          if-no-files-found: error
+
+  package:
+    needs: [build, sign]
+    # Corre aunque 'sign' se haya omitido, pero no si fallo alguno de los anteriores.
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Download signed executable
+        if: ${{ needs.sign.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: MAMEXrd-signed
+          path: build
+
+      - name: Download unsigned executable (SignPath not configured)
+        if: ${{ needs.sign.result != 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: MAMEXrd-unsigned
+          path: build
+
+      - name: Verify Authenticode signature
+        if: ${{ needs.sign.result == 'success' }}
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature build\MAMEXrd.exe
+          $sig | Format-List Status, StatusMessage, SignerCertificate
+          if ($sig.Status -ne 'Valid') { throw "Firma invalida: $($sig.Status)" }
+
+      - name: Package release zip
+        run: python scripts/package_release.py
+
+      - name: Upload release zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: MAMEXrd-release
+          path: MAMEXrd-v*-win64.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" (Get-Item MAMEXrd-v*-win64.zip).FullName --title "${{ github.ref_name }}" --generate-notes
