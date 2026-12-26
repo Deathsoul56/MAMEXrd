@@ -3,7 +3,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QLabel, QHeaderView, QMessageBox, QToolBar, QMenu, QStatusBar,
     QInputDialog
 )
-from PyQt6.QtCore import Qt, QItemSelection
+from PyQt6.QtCore import Qt, QItemSelection, QTimer
 from PyQt6.QtGui import QAction, QIcon
 from pathlib import Path
 from typing import Optional
@@ -11,18 +11,22 @@ from typing import Optional
 from database.db_manager import DatabaseManager
 from core.mame_runner import MAMERunner
 from core.rom_scanner import ROMScannerThread
-from core.romset_importer import RomsetImportThread
+from core.favorites_sync import FavoritesSyncManager
+from core.romset_importer import (
+    CATALOG_FINGERPRINT_KEY, RomsetImportThread, get_mame_fingerprint
+)
 from ui.game_table import GameTableModel, GameTableView
 from ui.folder_dock import FolderListDock
 from ui.media_dock import MediaDockWidget, InfoDockWidget
 from ui.first_boot_dialog import FirstBootDialog
+from ui.favorites_conflict_dialog import FavoritesConflictDialog
 from ui.settings_dialog import MAMESettingsDialog
 from ui.game_settings_dialog import GameSettingsDialog
 from ui.loading_dialog import LoadingDialog
 from ui.about_dialog import AboutDialog
-from ui.styles import DARK_THEME_QSS
 from utils.path_helper import PathHelper
 from utils.config_manager import ConfigManager
+from utils.game_regions import get_region_label, get_regions_for_title
 
 class MainWindow(QMainWindow):
     """
@@ -30,13 +34,17 @@ class MainWindow(QMainWindow):
     Integra menú contextual de clic derecho, árbol de carpetas dinámico, tabla central,
     docks laterales de artes e historia, e invocación de MAME con registro de partidas.
     """
+    SEARCH_DEBOUNCE_MS = 120
+    SELECTION_DEBOUNCE_MS = 80
+    DEFAULT_COLUMN_WIDTHS = (280, 95, 60, 135, 105, 150, 60, 90)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("MAMEXrd 0.1 - MAME 0.289 (mame0289)")
         self.resize(1280, 760)
-        self.setStyleSheet(DARK_THEME_QSS)
 
         self.db_manager = DatabaseManager()
+        self.favorites_sync = FavoritesSyncManager(self.db_manager)
         self.mame_runner = MAMERunner(self)
         self.selected_rom: str = ""
         self.all_games = []
@@ -44,6 +52,18 @@ class MainWindow(QMainWindow):
         self.current_filter_value = ""
         self.config_manager = ConfigManager()
         self.loading_dialog: Optional[LoadingDialog] = None
+        self._pending_media_rom = ""
+        self._pending_media_driver = ""
+
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(self.SEARCH_DEBOUNCE_MS)
+        self._search_timer.timeout.connect(self._apply_search)
+
+        self._selection_timer = QTimer(self)
+        self._selection_timer.setSingleShot(True)
+        self._selection_timer.setInterval(self.SELECTION_DEBOUNCE_MS)
+        self._selection_timer.timeout.connect(self._update_selected_media)
 
         # Comprobar Primer Inicio si mame.exe no está configurado
         self._check_first_boot()
@@ -56,11 +76,12 @@ class MainWindow(QMainWindow):
         self._connect_signals()
 
         self._restore_window_state()
+        self._sync_favorites()
         self._load_games()
         self._restore_last_category()
 
-        # Primer inicio con base de datos vacía: importar el catálogo del core automáticamente
-        if not self.all_games and PathHelper.get_mame_executable():
+        # Importar una vez por instalación/cambio del core, no en cada arranque.
+        if self._catalog_needs_import():
             self._on_import_full_romset()
 
     def _restore_window_state(self):
@@ -73,6 +94,38 @@ class MainWindow(QMainWindow):
         if state:
             self.restoreState(state)
 
+    def _sync_favorites(self):
+        result = self.favorites_sync.sync(self._resolve_favorites_conflict)
+        self.folder_dock.reload_tree()
+        messages = {
+            "imported": "Favorites imported from Favorites.ini.",
+            "exported": "Favorites.ini created from the current MAMEXrd list.",
+            "merged": "Favorites from both sources were combined.",
+            "invalid_discarded": "Invalid Favorites.ini changes were discarded.",
+            "deferred": "Favorites conflict deferred; neither file was overwritten.",
+        }
+        if result in messages:
+            self.statusbar.showMessage(messages[result], 5000)
+        if result == "invalid_discarded":
+            QMessageBox.warning(
+                self,
+                "Invalid Favorites.ini",
+                "The invalid changes were discarded and the last valid MAMEXrd "
+                "list was restored.\n\n"
+                f"{self.favorites_sync.last_error}\n\n"
+                "The defective file was preserved as folders/Favorites.invalid.ini.",
+            )
+
+    def _resolve_favorites_conflict(self, app_roms: set, file_roms: set) -> str:
+        dialog = FavoritesConflictDialog(
+            app_roms,
+            file_roms,
+            self.favorites_sync.favorites_path,
+            self,
+        )
+        dialog.exec()
+        return dialog.choice
+
     def _restore_last_category(self):
         """Reabre la app en la misma categoría del Folder List (ej. Favoritos) donde se cerró."""
         filter_type, filter_value = self.config_manager.get_last_category()
@@ -83,6 +136,10 @@ class MainWindow(QMainWindow):
         """Guarda posición, tamaño y layout de docks antes de cerrar la ventana."""
         self.config_manager.set_window_geometry(bytes(self.saveGeometry()))
         self.config_manager.set_window_state(bytes(self.saveState()))
+        self.config_manager.set_table_column_widths([
+            self.table_view.columnWidth(column)
+            for column in range(self.table_model.columnCount())
+        ])
         super().closeEvent(event)
 
     def _check_first_boot(self):
@@ -96,10 +153,24 @@ class MainWindow(QMainWindow):
                     "You can set it later from Options > Configure MAME Executable..."
                 )
 
+    def _catalog_needs_import(self) -> bool:
+        mame_exe = PathHelper.get_mame_executable()
+        if not mame_exe:
+            return False
+        try:
+            fingerprint = get_mame_fingerprint(mame_exe)
+        except OSError as exc:
+            print(f"No se pudo comprobar la huella de MAME: {exc}")
+            return False
+        return (
+            not self.all_games
+            or self.db_manager.get_metadata(CATALOG_FINGERPRINT_KEY) != fingerprint
+        )
+
     def _on_configure_mame_path(self):
-        """Permite reconfigurar la ruta de mame.exe en cualquier momento (ej. tras un primer inicio cancelado o incorrecto)."""
+        """Permite reconfigurar mame.exe e importa solamente si cambió su huella."""
         dialog = FirstBootDialog(self)
-        if dialog.exec() and not self.all_games:
+        if dialog.exec() and self._catalog_needs_import():
             self._on_import_full_romset()
 
     def _init_menu_bar(self):
@@ -197,7 +268,7 @@ class MainWindow(QMainWindow):
         self.media_dock = MediaDockWidget(self, config_manager=self.config_manager)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.media_dock)
 
-        self.info_dock = InfoDockWidget(self)
+        self.info_dock = InfoDockWidget(self, db_manager=self.db_manager)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.info_dock)
 
     def _init_central_table(self):
@@ -206,7 +277,16 @@ class MainWindow(QMainWindow):
         self.table_view.setModel(self.table_model)
         self.table_view.setSelectionBehavior(GameTableView.SelectionBehavior.SelectRows)
         self.table_view.setSelectionMode(GameTableView.SelectionMode.SingleSelection)
-        self.table_view.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header = self.table_view.header()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setMinimumSectionSize(45)
+        header.setSectionsMovable(False)
+        header.setStretchLastSection(True)
+        widths = self.config_manager.get_table_column_widths()
+        if len(widths) != len(self.table_model.COLUMNS):
+            widths = self.DEFAULT_COLUMN_WIDTHS
+        for column, width in enumerate(widths):
+            self.table_view.setColumnWidth(column, width)
         self.table_view.custom_folders_provider = self.db_manager.get_custom_folders
 
         self.setCentralWidget(self.table_view)
@@ -225,7 +305,7 @@ class MainWindow(QMainWindow):
         self.table_view.selectionModel().selectionChanged.connect(self._on_game_selected)
         self.table_view.doubleClicked.connect(self._on_launch_game)
         self.search_bar.textChanged.connect(self._on_search_changed)
-        self.search_bar.returnPressed.connect(lambda: self._on_search_changed(self.search_bar.text()))
+        self.search_bar.returnPressed.connect(self._flush_search)
         self.folder_dock.category_selected.connect(self._on_category_filtered)
 
         # Señales del Menú Contextual de Clic Derecho
@@ -244,9 +324,10 @@ class MainWindow(QMainWindow):
 
     def _load_games(self):
         self.all_games = self.db_manager.get_all_games()
-        search_text = self.search_bar.text()
-        if search_text.strip():
-            self._on_search_changed(search_text)
+        for game in self.all_games:
+            game["_regions"] = get_regions_for_title(game.get("title", ""))
+        if self.search_bar.text().strip():
+            self._apply_search()
         else:
             self._apply_filter(self.current_filter_type, self.current_filter_value)
 
@@ -257,23 +338,41 @@ class MainWindow(QMainWindow):
             if game:
                 self.selected_rom = game.get("rom_name", "")
                 title = game.get("title", "")
-                driver = game.get("driver", "neogeo.cpp")
+                self._pending_media_rom = self.selected_rom
+                self._pending_media_driver = game.get("driver", "neogeo.cpp")
 
-                self.media_dock.update_media(self.selected_rom)
-                self.info_dock.update_info(self.selected_rom, driver)
+                # La selección responde al instante; el trabajo pesado de medios
+                # se espera a que el usuario deje de recorrer la lista.
                 self.status_game_lbl.setText(f"{title} ({self.selected_rom})")
+                self._selection_timer.start()
+
+    def _update_selected_media(self):
+        if not self._pending_media_rom:
+            return
+        self.media_dock.update_media(self._pending_media_rom)
+        self.info_dock.update_info(self._pending_media_rom, self._pending_media_driver)
 
     def _on_search_changed(self, text: str):
+        self._search_timer.start()
+
+    def _flush_search(self):
+        """Aplica inmediatamente la búsqueda al pulsar Enter."""
+        self._search_timer.stop()
+        self._apply_search()
+
+    def _apply_search(self):
+        text = self.search_bar.text()
         base_games = self._get_category_games(self.current_filter_type, self.current_filter_value)
         if not text.strip():
             self.table_model.set_games(base_games)
-            self.status_count_lbl.setText(f"{len(base_games)} games in '{self.current_filter_value or self.current_filter_type}'")
+            label = self._get_filter_label(self.current_filter_type, self.current_filter_value)
+            self.status_count_lbl.setText(f"{len(base_games)} games in '{label}'")
             return
 
-        query = text.lower()
+        query = text.casefold()
         filtered = [
             g for g in base_games
-            if query in g.get("rom_name", "").lower() or query in g.get("title", "").lower()
+            if query in g.get("rom_name", "").casefold() or query in g.get("title", "").casefold()
         ]
         self.table_model.set_games(filtered)
         self.status_count_lbl.setText(f"{len(filtered)} games found")
@@ -297,6 +396,13 @@ class MainWindow(QMainWindow):
             return [g for g in self.all_games if filter_value.lower() in g.get("manufacturer", "").lower()]
         elif filter_type == "year":
             return [g for g in self.all_games if g.get("year") == filter_value]
+        elif filter_type == "region":
+            return [
+                g for g in self.all_games
+                if filter_value in (
+                    g.get("_regions") or get_regions_for_title(g.get("title", ""))
+                )
+            ]
         elif filter_type == "status":
             return [g for g in self.all_games if g.get("driver_status") == filter_value]
         elif filter_type == "clone":
@@ -308,11 +414,28 @@ class MainWindow(QMainWindow):
         else:
             return self.all_games
 
+    def _get_filter_label(self, filter_type: str, filter_value: str) -> str:
+        if filter_type in ("manufacturer", "year", "custom_folder"):
+            return filter_value
+        if filter_type == "region":
+            return get_region_label(filter_value)
+        return {
+            ("all", ""): "All",
+            ("available", "1"): "Available",
+            ("available", "0"): "Unavailable",
+            ("favorite", "1"): "Favorites",
+            ("status", "good"): "Working",
+            ("status", "preliminary"): "Not Working",
+            ("clone", "0"): "Originals",
+            ("clone", "1"): "Clones",
+        }.get((filter_type, filter_value), filter_value or filter_type)
+
     def _apply_filter(self, filter_type: str, filter_value: str):
         """Filtra la tabla sin tocar la última categoría persistida (usado por _load_games para no pisar el estado guardado)."""
         filtered = self._get_category_games(filter_type, filter_value)
         self.table_model.set_games(filtered)
-        self.status_count_lbl.setText(f"{len(filtered)} games in '{filter_value or filter_type}'")
+        label = self._get_filter_label(filter_type, filter_value)
+        self.status_count_lbl.setText(f"{len(filtered)} games in '{label}'")
 
     def _on_toggle_favorite(self, rom_name: str, new_favorite_state: bool):
         self.db_manager.set_favorite(rom_name, new_favorite_state)
@@ -363,10 +486,16 @@ class MainWindow(QMainWindow):
 
     def _on_audit_finished(self, count: int):
         self.statusbar.showMessage(f"Scan completed. Found {count} ROMs.", 5000)
+        self.table_model.clear_icon_cache()
+        self.media_dock.refresh_media()
         self._load_games()
         self._close_loading_dialog()
 
     def _on_import_full_romset(self):
+        running_import = getattr(self, "import_thread", None)
+        if running_import and running_import.isRunning():
+            self.statusbar.showMessage("The catalog import is already running.", 3000)
+            return
         self.statusbar.showMessage("Importing full core catalog...")
         self.loading_dialog = LoadingDialog(self, "Importing MAME catalog (-listxml)...\nThis may take a few seconds.")
         self.loading_dialog.show()
@@ -383,6 +512,8 @@ class MainWindow(QMainWindow):
 
     def _on_import_full_romset_finished(self, count: int):
         self.statusbar.showMessage(f"Full romset imported: {count} games.", 5000)
+        self.table_model.clear_icon_cache()
+        self._sync_favorites()
         self._load_games()
         self.folder_dock.reload_tree()
         if self.loading_dialog:

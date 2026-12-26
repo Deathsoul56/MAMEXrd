@@ -70,7 +70,7 @@ MAMEXrd/
 
 ## 5. Releases
 
-* Los releases (zips distribuibles) se generan con `scripts/package_release.py`, que empaqueta el `.exe` compilado con Nuitka (`build/MAMEXrd.exe`) junto a `LICENSE` en `MAMEXrd-v{version}-win64.zip`.
+* Los releases (zips distribuibles) se generan con `scripts/package_release.py`, que empaqueta el `.exe` autocontenido compilado con Nuitka `--onefile` (`build/MAMEXrd.exe`) junto a `LICENSE` en `MAMEXrd-v{version}-win64.zip`. El ejecutable incluye Python, Qt y sus DLLs, por lo que puede colocarse junto a `mame.exe` sin archivos de runtime adicionales.
 * La versión se lee automáticamente de `MAMEXRD_VERSION` en `ui/about_dialog.py`.
 * Antes de empaquetar hay que compilar el `.exe` con el comando de Nuitka (ver `BUILD_CMD` dentro del propio script).
 

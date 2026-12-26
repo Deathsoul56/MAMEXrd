@@ -1,12 +1,23 @@
 import sys
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
 class PathHelper:
     """
     Gestor de rutas relativas y resolución de MAME para garantizar portabilidad.
     """
+    _mame_executable_cache: Optional[Path] = None
+    _mame_executable_resolved = False
+    _dir_cache: Dict[str, Path] = {}
+
+    @classmethod
+    def invalidate_cache(cls):
+        """Descarta rutas cacheadas tras cambiar la ubicación del ejecutable MAME."""
+        cls._mame_executable_cache = None
+        cls._mame_executable_resolved = False
+        cls._dir_cache.clear()
+
     @staticmethod
     def get_base_dir() -> Path:
         """Retorna el directorio base del ejecutable o script."""
@@ -34,44 +45,57 @@ class PathHelper:
         1. Comprueba mamexrd.ini
         2. Comprueba ./mame.exe
         3. Comprueba carpetas de pruebas locales (MAME 0.289, MAME 0.289+GUI)
+
+        El resultado se cachea para evitar releer el INI al resolver cada icono
+        o imagen. ConfigManager invalida la caché cuando cambia la ruta.
         """
+        if cls._mame_executable_resolved:
+            cached = cls._mame_executable_cache
+            if cached is None or cached.exists():
+                return cached
+            # El ejecutable pudo moverse o borrarse mientras la app estaba abierta.
+            cls.invalidate_cache()
+
         # 1. Importación diferida para evitar ciclos
         from utils.config_manager import ConfigManager
         config = ConfigManager()
         saved_path = config.get_mame_path()
         if saved_path and saved_path.exists():
+            cls._mame_executable_cache = saved_path
+            cls._mame_executable_resolved = True
             return saved_path
 
         base = cls.get_base_dir()
-        
-        # 2. Raíz estándar
-        root_mame = base / "mame.exe"
-        if root_mame.exists():
-            return root_mame
 
-        # 3. Directorios locales de desarrollo
-        dev_mame = base / "MAME 0.289" / "mame.exe"
-        if dev_mame.exists():
-            return dev_mame
-
-        dev_mame_gui = base / "MAME 0.289+GUI" / "mame.exe"
-        if dev_mame_gui.exists():
-            return dev_mame_gui
-
-        return None
+        candidates = (
+            base / "mame.exe",
+            base / "MAME 0.289" / "mame.exe",
+            base / "MAME 0.289+GUI" / "mame.exe",
+        )
+        cls._mame_executable_cache = next(
+            (candidate for candidate in candidates if candidate.exists()),
+            None,
+        )
+        cls._mame_executable_resolved = True
+        return cls._mame_executable_cache
 
     @classmethod
     def get_dir(cls, folder_name: str) -> Path:
         """Devuelve la ruta a un subdirectorio específico (roms, snap, titles, etc.)."""
+        cached = cls._dir_cache.get(folder_name)
+        if cached is not None:
+            return cached
+
         # Si mame.exe está en una subcarpeta (ej. MAME 0.289), usar el directorio del ejecutable
         mame_exe = cls.get_mame_executable()
-        if mame_exe and mame_exe.exists():
-            mame_root = mame_exe.parent
-            target = mame_root / folder_name
-            if target.exists():
-                return target
+        target = cls.get_base_dir() / folder_name
+        if mame_exe:
+            mame_target = mame_exe.parent / folder_name
+            if mame_target.exists():
+                target = mame_target
 
-        return cls.get_base_dir() / folder_name
+        cls._dir_cache[folder_name] = target
+        return target
 
     @classmethod
     def ensure_dir(cls, folder_name: str) -> Path:

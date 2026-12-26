@@ -1,6 +1,8 @@
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import Iterator, List, Dict, Any, Optional, Set
+from core.favorites_file import FAVORITES_FILE_HASH_KEY, write_favorites_file
 from utils.path_helper import PathHelper
 
 class DatabaseManager:
@@ -10,19 +12,33 @@ class DatabaseManager:
     """
     def __init__(self, db_path: Optional[Path] = None):
         self.db_path = db_path or PathHelper.get_db_path()
+        self.favorites_export_paused = False
         self.init_db()
 
     def get_connection(self) -> sqlite3.Connection:
-        """Abre y devuelve una conexión a SQLite con soporte de diccionarios."""
-        conn = sqlite3.connect(self.db_path)
+        """Abre una conexión. El llamador debe cerrarla si no usa connection()."""
+        conn = sqlite3.connect(self.db_path, timeout=5.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA synchronous = NORMAL")
         return conn
+
+    @contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        """Gestiona commit/rollback y garantiza el cierre incluso ante errores."""
+        conn = self.get_connection()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def init_db(self):
         """Crea las tablas e índices necesarios si no existen."""
-        with self.get_connection() as conn:
+        with self.connection() as conn:
             cursor = conn.cursor()
-            
+            cursor.execute("PRAGMA journal_mode = WAL")
+
             # Tabla principal de juegos
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS games (
@@ -66,6 +82,33 @@ class DatabaseManager:
                 );
             """)
 
+            # Estado interno de cachés, como la huella del core importado.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS app_metadata (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+            """)
+
+            # Caché persistente de history.dat/mameinfo.dat. La firma evita
+            # volver a parsear archivos que no han cambiado entre arranques.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS dat_sources (
+                    filename TEXT PRIMARY KEY,
+                    source_path TEXT NOT NULL,
+                    size INTEGER NOT NULL,
+                    mtime_ns INTEGER NOT NULL
+                );
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS dat_entries (
+                    filename TEXT NOT NULL,
+                    rom_name TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    PRIMARY KEY (filename, rom_name)
+                ) WITHOUT ROWID;
+            """)
+
             conn.commit()
 
             self._migrate_schema(conn)
@@ -92,9 +135,35 @@ class DatabaseManager:
 
         conn.commit()
 
+    def get_favorite_roms(self) -> Set[str]:
+        """Incluye también ROMs de otras versiones del catálogo."""
+        with self.connection() as conn:
+            rows = conn.execute("""
+                SELECT rom_name FROM custom_folders WHERE folder_name = 'Favorites'
+                UNION
+                SELECT rom_name FROM games WHERE is_favorite = 1
+            """).fetchall()
+            return {row["rom_name"] for row in rows}
+
+    def replace_favorites(self, rom_names: Set[str]):
+        """Sustituye la lista completa y sincroniza los juegos conocidos."""
+        rom_names = {rom.strip().lower() for rom in rom_names if rom.strip()}
+        with self.connection() as conn:
+            conn.execute("UPDATE games SET is_favorite = 0")
+            conn.execute("DELETE FROM custom_folders WHERE folder_name = 'Favorites'")
+            conn.execute("INSERT OR IGNORE INTO folders (name) VALUES ('Favorites')")
+            conn.executemany(
+                "INSERT OR IGNORE INTO custom_folders (folder_name, rom_name) VALUES ('Favorites', ?)",
+                ((rom,) for rom in sorted(rom_names)),
+            )
+            conn.executemany(
+                "UPDATE games SET is_favorite = 1 WHERE rom_name = ?",
+                ((rom,) for rom in sorted(rom_names)),
+            )
+
     def set_favorite(self, rom_name: str, is_favorite: bool):
         """Marca o desmarca un juego como favorito en la BD y sincroniza con custom_folders."""
-        with self.get_connection() as conn:
+        with self.connection() as conn:
             conn.execute(
                 "UPDATE games SET is_favorite = ? WHERE rom_name = ?",
                 (1 if is_favorite else 0, rom_name)
@@ -113,23 +182,20 @@ class DatabaseManager:
         
         self.export_favorites_ini()
 
-    def export_favorites_ini(self):
-        """Exporta la lista de favoritos a folders/Favorites.ini local."""
+    def export_favorites_ini(self, favorites_path: Optional[Path] = None):
+        """Exporta todas las favoritas de forma atómica y registra su huella."""
+        if self.favorites_export_paused:
+            return
         try:
-            fav_dir = PathHelper.ensure_dir("folders")
-            fav_ini = fav_dir / "Favorites.ini"
-
-            fav_games = self.get_all_games(favorite_only=True)
-            with open(fav_ini, "w", encoding="utf-8") as f:
-                f.write("[FOLDER_SETTINGS]\nRootFolderIcon golden\nSubFolderIcon cust2\n\n[ROOT_FOLDER]\n")
-                for g in fav_games:
-                    f.write(f"{g['rom_name']}\n")
+            fav_ini = favorites_path or (PathHelper.get_base_dir() / "folders" / "Favorites.ini")
+            file_hash = write_favorites_file(fav_ini, self.get_favorite_roms())
+            self.set_metadata(FAVORITES_FILE_HASH_KEY, file_hash)
         except Exception as e:
             print(f"Error exportando Favorites.ini: {e}")
 
     def get_custom_folders(self) -> List[str]:
         """Devuelve los nombres de las carpetas personalizadas creadas por el usuario."""
-        with self.get_connection() as conn:
+        with self.connection() as conn:
             rows = conn.execute("SELECT name FROM folders ORDER BY name COLLATE NOCASE").fetchall()
             return [row["name"] for row in rows]
 
@@ -138,14 +204,14 @@ class DatabaseManager:
         folder_name = folder_name.strip()
         if not folder_name:
             return False
-        with self.get_connection() as conn:
+        with self.connection() as conn:
             conn.execute("INSERT OR IGNORE INTO folders (name) VALUES (?)", (folder_name,))
             conn.commit()
         return True
 
     def add_rom_to_folder(self, folder_name: str, rom_name: str):
         """Agrega un rom a una carpeta personalizada (la crea si aún no existe)."""
-        with self.get_connection() as conn:
+        with self.connection() as conn:
             conn.execute("INSERT OR IGNORE INTO folders (name) VALUES (?)", (folder_name,))
             conn.execute(
                 "INSERT OR IGNORE INTO custom_folders (folder_name, rom_name) VALUES (?, ?)",
@@ -155,7 +221,7 @@ class DatabaseManager:
 
     def get_roms_in_folder(self, folder_name: str) -> List[str]:
         """Devuelve los rom_name que pertenecen a una carpeta personalizada."""
-        with self.get_connection() as conn:
+        with self.connection() as conn:
             rows = conn.execute(
                 "SELECT rom_name FROM custom_folders WHERE folder_name = ?", (folder_name,)
             ).fetchall()
@@ -163,7 +229,7 @@ class DatabaseManager:
 
     def increment_play_count(self, rom_name: str):
         """Incrementa el contador de ejecuciones y registra la última fecha de partida."""
-        with self.get_connection() as conn:
+        with self.connection() as conn:
             conn.execute("""
                 UPDATE games 
                 SET play_count = play_count + 1, last_played = CURRENT_TIMESTAMP 
@@ -183,7 +249,7 @@ class DatabaseManager:
 
         query += " ORDER BY title ASC"
 
-        with self.get_connection() as conn:
+        with self.connection() as conn:
             cursor = conn.execute(query, params)
             return [dict(row) for row in cursor.fetchall()]
 
@@ -197,7 +263,7 @@ class DatabaseManager:
             HAVING cnt >= 1 
             ORDER BY manufacturer ASC
         """
-        with self.get_connection() as conn:
+        with self.connection() as conn:
             cursor = conn.execute(query)
             return [row["manufacturer"] for row in cursor.fetchall()]
 
@@ -209,6 +275,69 @@ class DatabaseManager:
             WHERE year IS NOT NULL AND year != '' AND year != 'Desconocido'
             ORDER BY year DESC
         """
-        with self.get_connection() as conn:
+        with self.connection() as conn:
             cursor = conn.execute(query)
             return [row["year"] for row in cursor.fetchall()]
+
+    def get_metadata(self, key: str) -> Optional[str]:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT value FROM app_metadata WHERE key = ?",
+                (key,),
+            ).fetchone()
+            return row["value"] if row else None
+
+    def set_metadata(self, key: str, value: str):
+        with self.connection() as conn:
+            conn.execute("""
+                INSERT INTO app_metadata (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """, (key, value))
+
+    def get_dat_signature(self, filename: str) -> Optional[tuple]:
+        """Devuelve (ruta, tamaño, mtime_ns) del DAT indexado, si existe."""
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT source_path, size, mtime_ns FROM dat_sources WHERE filename = ?",
+                (filename,),
+            ).fetchone()
+            return tuple(row) if row else None
+
+    def get_dat_info(self, filename: str, rom_name: str) -> Optional[str]:
+        """Obtiene una entrada DAT concreta sin cargar el archivo completo en memoria."""
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT content FROM dat_entries WHERE filename = ? AND rom_name = ?",
+                (filename, rom_name.lower()),
+            ).fetchone()
+            return row["content"] if row else None
+
+    def replace_dat_entries(
+        self,
+        filename: str,
+        source_path: Path,
+        size: int,
+        mtime_ns: int,
+        entries: Dict[str, str],
+    ):
+        """Sustituye atómicamente la caché de un DAT tras parsearlo en segundo plano."""
+        with self.connection() as conn:
+            conn.execute("DELETE FROM dat_entries WHERE filename = ?", (filename,))
+            conn.executemany(
+                "INSERT INTO dat_entries (filename, rom_name, content) VALUES (?, ?, ?)",
+                ((filename, rom, content) for rom, content in entries.items()),
+            )
+            conn.execute("""
+                INSERT INTO dat_sources (filename, source_path, size, mtime_ns)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(filename) DO UPDATE SET
+                    source_path = excluded.source_path,
+                    size = excluded.size,
+                    mtime_ns = excluded.mtime_ns
+            """, (filename, str(source_path), size, mtime_ns))
+
+    def clear_dat_entries(self, filename: str):
+        """Elimina una caché cuyo archivo DAT ya no está disponible."""
+        with self.connection() as conn:
+            conn.execute("DELETE FROM dat_entries WHERE filename = ?", (filename,))
+            conn.execute("DELETE FROM dat_sources WHERE filename = ?", (filename,))

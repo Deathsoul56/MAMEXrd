@@ -5,6 +5,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import pyqtSignal, Qt
 from typing import Optional
 from database.db_manager import DatabaseManager
+from utils.game_regions import REGION_DEFINITIONS
 
 class FolderListDock(QDockWidget):
     """
@@ -28,7 +29,8 @@ class FolderListDock(QDockWidget):
 
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
-        self.tree.itemClicked.connect(self._on_item_clicked)
+        # currentItemChanged cubre tanto el clic como las flechas del teclado.
+        self.tree.currentItemChanged.connect(self._on_current_item_changed)
 
         self.new_folder_btn = QPushButton("+ New Folder")
         self.new_folder_btn.clicked.connect(self._on_new_folder_clicked)
@@ -90,6 +92,15 @@ class FolderListDock(QDockWidget):
             year_root.addChild(child)
         self.tree.addTopLevelItem(year_root)
 
+        # Categoría: Región, derivada de las etiquetas del título MAME.
+        region_root = QTreeWidgetItem(["Region"])
+        region_root.setData(0, Qt.ItemDataRole.UserRole, ("root", "region"))
+        for region_code, region_label, _ in REGION_DEFINITIONS:
+            child = QTreeWidgetItem([region_label])
+            child.setData(0, Qt.ItemDataRole.UserRole, ("region", region_code))
+            region_root.addChild(child)
+        self.tree.addTopLevelItem(region_root)
+
         # Categoría: Estado de Trabajo (Working / Not Working)
         working_item = QTreeWidgetItem(["Working"])
         working_item.setData(0, Qt.ItemDataRole.UserRole, ("status", "good"))
@@ -119,8 +130,10 @@ class FolderListDock(QDockWidget):
 
         self.tree.collapseAll()
 
-    def _on_item_clicked(self, item: QTreeWidgetItem, column: int):
-        data = item.data(0, Qt.ItemDataRole.UserRole)
+    def _on_current_item_changed(self, current: QTreeWidgetItem, previous: QTreeWidgetItem):
+        if current is None:
+            return
+        data = current.data(0, Qt.ItemDataRole.UserRole)
         if data:
             filter_type, filter_value = data
             if filter_type != "root":
@@ -142,6 +155,6 @@ class FolderListDock(QDockWidget):
             if found:
                 if found.parent():
                     found.parent().setExpanded(True)
+                # setCurrentItem emite currentItemChanged y aplica el filtro una vez.
                 self.tree.setCurrentItem(found)
-                self.category_selected.emit(filter_type, filter_value)
                 return

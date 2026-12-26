@@ -90,7 +90,7 @@ class MAMEInfoParser:
                     updates.append((description, rom_name))
 
             if updates:
-                with self.db_manager.get_connection() as conn:
+                with self.db_manager.connection() as conn:
                     conn.executemany(
                         "UPDATE games SET title = ? WHERE rom_name = ?",
                         updates
@@ -157,7 +157,7 @@ class MAMEInfoParser:
                     ))
 
                 if updates:
-                    with self.db_manager.get_connection() as conn:
+                    with self.db_manager.connection() as conn:
                         conn.executemany("""
                             UPDATE games 
                             SET title = ?, year = ?, manufacturer = ?, driver_status = ?, is_clone = ?, parent_rom = ?

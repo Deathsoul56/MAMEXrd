@@ -35,7 +35,7 @@ def fix_and_reimport():
     db = DatabaseManager()
     
     # Recrear tabla de juegos limpia
-    with db.get_connection() as conn:
+    with db.connection() as conn:
         conn.execute("DELETE FROM games;")
         for rom in roms_to_import:
             title_display = rom.upper().replace("_", " ")

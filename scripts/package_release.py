@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Package a built MAMEXrd.exe into a release-ready zip for MAMEXrd.
+"""Package a self-contained, single-file MAMEXrd.exe into a release zip.
 
 Usage (from repo root, after building with Nuitka into ./build):
     python scripts/package_release.py
     python scripts/package_release.py --version 0.1 --build-dir build
 
-The resulting archive contains only what's needed to run the frontend on a
-clean machine: MAMEXrd is a Nuitka --onefile build (self-contained, no Qt
-DLLs to deploy) that must simply be dropped next to mame.exe.
+Nuitka --onefile embeds Python, Qt and every required DLL in MAMEXrd.exe.
+The executable can be placed next to mame.exe without any runtime files
+beside it. On startup, Nuitka extracts those embedded files temporarily.
 """
 
 import argparse
@@ -38,7 +38,7 @@ def find_exe(build_dir: Path) -> Path:
     if candidate.is_file():
         return candidate
     raise SystemExit(
-        f"Could not find MAMEXrd.exe in {build_dir}. Build it first with:\n"
+        f"Could not find the onefile executable at {candidate}. Build it first with:\n"
         f"  {BUILD_CMD}"
     )
 
@@ -67,6 +67,7 @@ def main() -> None:
             ) from exc
     staging_dir.mkdir(parents=True)
 
+    # El build onefile ya contiene Python, Qt y todas las dependencias.
     shutil.copy2(exe_path, staging_dir / exe_path.name)
     shutil.copy2(REPO_ROOT / "LICENSE", staging_dir / "LICENSE")
     shutil.copy2(REPO_ROOT / "CHANGES.md", staging_dir / "CHANGES.md")

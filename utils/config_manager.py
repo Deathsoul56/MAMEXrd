@@ -1,7 +1,7 @@
 import configparser
 import base64
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 from utils.path_helper import PathHelper
 
 class ConfigManager:
@@ -40,14 +40,26 @@ class ConfigManager:
         raw_path = self.config.get("General", "mame_binary", fallback="")
         if raw_path:
             p = Path(raw_path)
+            if not p.is_absolute():
+                p = PathHelper.get_base_dir() / p
             if p.exists():
                 return p
         return None
 
     def set_mame_path(self, path: Path):
-        """Establece y guarda la ruta de mame.exe."""
-        self.config["General"]["mame_binary"] = str(path)
+        """Guarda una ruta relativa si MAME está dentro de la carpeta portable."""
+        from utils.path_helper import PathHelper
+
+        resolved = path.resolve()
+        try:
+            saved_path = resolved.relative_to(PathHelper.get_base_dir().resolve())
+        except ValueError:
+            saved_path = resolved
+        self.config["General"]["mame_binary"] = str(saved_path)
         self.save_config()
+
+        # Las rutas derivadas del ejecutable anterior ya no son válidas.
+        PathHelper.invalidate_cache()
 
     def get_window_geometry(self) -> Optional[bytes]:
         """Obtiene la geometría (posición/tamaño) guardada de la ventana principal."""
@@ -95,6 +107,22 @@ class ConfigManager:
             self.config["State"] = {}
         self.config["State"]["last_category_type"] = filter_type
         self.config["State"]["last_category_value"] = filter_value
+        self.save_config()
+
+    def get_table_column_widths(self) -> List[int]:
+        raw = self.config.get("Table", "column_widths", fallback="")
+        if not raw:
+            return []
+        try:
+            widths = [int(value.strip()) for value in raw.split(",")]
+            return widths if all(width >= 45 for width in widths) else []
+        except ValueError:
+            return []
+
+    def set_table_column_widths(self, widths: List[int]):
+        if "Table" not in self.config:
+            self.config["Table"] = {}
+        self.config["Table"]["column_widths"] = ",".join(str(width) for width in widths)
         self.save_config()
 
     def get_last_media_tab(self) -> int:

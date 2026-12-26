@@ -1,9 +1,11 @@
 from typing import List, Dict, Any, Optional
-from pathlib import Path
-import zipfile
-from PyQt6.QtCore import QAbstractItemModel, Qt, QModelIndex, pyqtSignal, QPoint, QSize
+from PyQt6.QtCore import (
+    QAbstractItemModel, Qt, QModelIndex, QThreadPool, pyqtSignal, QPoint, QSize
+)
 from PyQt6.QtWidgets import QTreeView, QMenu
-from PyQt6.QtGui import QIcon, QPixmap, QPainter, QColor, QAction
+from PyQt6.QtGui import QIcon, QImage, QPixmap, QPainter, QColor, QAction, QPen
+from core.image_loader import IconImageTask, IconSource
+from utils.game_regions import format_regions, get_regions_for_title
 from utils.path_helper import PathHelper
 
 
@@ -22,16 +24,21 @@ class GameTableModel(QAbstractItemModel):
     Modelo de árbol de juegos (Réplica del agrupamiento Padre/Clon de MAMEP/MAMEUI).
     Los juegos originales aparecen como nodos raíz y sus clones se anidan como hijos
     expandibles, en lugar de listarse todos en un único nivel plano.
-    Columns: Description | Name | Year | Manufacturer | Driver | ROM | Clone of
+    Columns: Description | Name | Year | Manufacturer | Region | Driver | ROM | Clone of
     """
-    COLUMNS = ["Description", "Name", "Year", "Manufacturer", "Driver", "ROM", "Clone of"]
+    COLUMNS = [
+        "Description", "Name", "Year", "Manufacturer", "Region", "Driver", "ROM", "Clone of"
+    ]
+    CENTER_COLUMNS = {2, 6}  # Year y ROM
 
     def __init__(self, games: Optional[List[Dict[str, Any]]] = None):
         super().__init__()
         self._icon_cache: Dict[str, Optional[QIcon]] = {}
-        self._icon_zip: Optional[zipfile.ZipFile] = None
-        self._icon_zip_names: Dict[str, str] = {}
-        self._icon_zip_loaded = False
+        self._icon_pending: set[str] = set()
+        self._icon_generation = 0
+        self._icon_tasks = set()
+        self._icon_source: Optional[IconSource] = None
+        self._nodes_by_rom: Dict[str, GameNode] = {}
         self._root_nodes: List[GameNode] = []
         self._sort_column = 0
         self._sort_order = Qt.SortOrder.AscendingOrder
@@ -47,12 +54,25 @@ class GameTableModel(QAbstractItemModel):
         elif column == 3:
             return (game.get("manufacturer") or "").lower()
         elif column == 4:
-            return (game.get("driver") or "").lower()
+            return self._region_display(game).casefold()
         elif column == 5:
-            return 1 if game.get("has_rom") else 0
+            return (game.get("driver") or "").lower()
         elif column == 6:
+            return 1 if game.get("has_rom") else 0
+        elif column == 7:
             return (game.get("parent_rom") or ("1" if game.get("is_clone") else "")).lower()
         return ""
+
+    @staticmethod
+    def _region_display(game: Dict[str, Any]) -> str:
+        regions = game.get("_regions") or get_regions_for_title(game.get("title", ""))
+        return format_regions(regions)
+
+    @classmethod
+    def _text_alignment(cls, column: int):
+        if column in cls.CENTER_COLUMNS:
+            return Qt.AlignmentFlag.AlignCenter
+        return Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
 
     def _year_sort_value(self, year: Optional[str]):
         year_str = str(year or "")
@@ -105,14 +125,20 @@ class GameTableModel(QAbstractItemModel):
             else:
                 roots.append(node)
 
+        self._nodes_by_rom = nodes_by_rom
         self._root_nodes = roots
         self._sort_nodes_recursive(self._root_nodes)
 
     def set_games(self, games: List[Dict[str, Any]]):
         self.beginResetModel()
-        self._icon_cache.clear()  # el estado (has_rom/driver_status) pudo cambiar tras un audit/F5
         self._build_tree(games)
         self.endResetModel()
+
+    def clear_icon_cache(self):
+        """Invalida los iconos cuando cambia la disponibilidad o estado de las ROMs."""
+        self._icon_generation += 1
+        self._icon_cache.clear()
+        self._icon_pending.clear()
 
     def get_game(self, index: QModelIndex) -> Optional[Dict[str, Any]]:
         if index.isValid():
@@ -171,10 +197,12 @@ class GameTableModel(QAbstractItemModel):
             elif col == 3:
                 return game.get("manufacturer", "")
             elif col == 4:
-                return game.get("driver", "neogeo/neogeo.cpp")
+                return self._region_display(game)
             elif col == 5:
-                return "Yes" if game.get("has_rom") else "No"
+                return game.get("driver", "neogeo/neogeo.cpp")
             elif col == 6:
+                return "Yes" if game.get("has_rom") else "No"
+            elif col == 7:
                 return game.get("parent_rom", "") or ("Yes" if game.get("is_clone") else "")
 
         elif role == Qt.ItemDataRole.DecorationRole and col == 0:
@@ -183,12 +211,10 @@ class GameTableModel(QAbstractItemModel):
             return self._get_game_icon(rom_name, parent_rom, bool(game.get("has_rom")), game.get("driver_status", "good"))
 
         elif role == Qt.ItemDataRole.TextAlignmentRole:
-            if col in (1, 2, 5, 6):
-                return Qt.AlignmentFlag.AlignCenter
-            return Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            return self._text_alignment(col)
 
         elif role == Qt.ItemDataRole.ForegroundRole:
-            if col == 5:  # Columna ROM (Yes/No)
+            if col == 6:  # Columna ROM (Yes/No)
                 return QColor("#10b981") if game.get("has_rom") else QColor("#ef4444")
             if col == 0 and game.get("has_rom") and game.get("driver_status") == "preliminary":
                 return QColor("#ef4444")  # Driver preliminary/no jugable (misma convención de color que MAMEP)
@@ -212,17 +238,66 @@ class GameTableModel(QAbstractItemModel):
         if rom_name in self._icon_cache:
             return self._icon_cache[rom_name]
 
-        real_pixmap = self._load_pixmap_from_folder(rom_name) or self._load_pixmap_from_zip(rom_name)
-        if not real_pixmap and parent_rom:
-            real_pixmap = self._load_pixmap_from_folder(parent_rom) or self._load_pixmap_from_zip(parent_rom)
+        # data() nunca espera a disco: primero se devuelve el estado sin arte y
+        # el icono real llega mediante dataChanged cuando el worker termina.
+        placeholder = self._build_composite_icon(has_rom, driver_status, None)
+        self._icon_cache[rom_name] = placeholder
+        if rom_name and rom_name not in self._icon_pending:
+            self._icon_pending.add(rom_name)
+            if self._icon_source is None:
+                mame_exe = PathHelper.get_mame_executable()
+                root_dir = mame_exe.parent if mame_exe else PathHelper.get_base_dir()
+                self._icon_source = IconSource(
+                    PathHelper.get_dir("icons"),
+                    root_dir / "icons.zip",
+                    self._ICON_SIZE,
+                )
 
-        icon = self._build_composite_icon(has_rom, driver_status, real_pixmap)
-        self._icon_cache[rom_name] = icon
-        return icon
+            task = IconImageTask(
+                self._icon_source,
+                rom_name,
+                parent_rom,
+                has_rom,
+                driver_status,
+                self._icon_generation,
+            )
+            task.signals.finished.connect(self._on_icon_loaded)
+            self._icon_tasks.add(task)
+            QThreadPool.globalInstance().start(task)
+        return placeholder
 
-    def _build_composite_icon(self, has_rom: bool, driver_status: str, real_pixmap: Optional[QPixmap]) -> QIcon:
-        """Compone [cuadro de estado][ícono propio del rom]; si no hay ícono propio deja el espacio en
-        blanco para que todos los nombres arranquen desde la misma posición (igual que MAMEP)."""
+    def _on_icon_loaded(self, result: Dict[str, Any]):
+        self._icon_tasks.discard(result["task"])
+        if result["generation"] != self._icon_generation:
+            return
+
+        rom_name = result["rom_name"]
+        self._icon_pending.discard(rom_name)
+        image = result["image"]
+        if image is None:
+            # El placeholder cacheado actúa también como caché negativa.
+            return
+
+        node = self._nodes_by_rom.get(rom_name)
+        if node:
+            has_rom = bool(node.game.get("has_rom"))
+            driver_status = node.game.get("driver_status", "good")
+        else:
+            has_rom = result["has_rom"]
+            driver_status = result["driver_status"]
+        self._icon_cache[rom_name] = self._build_composite_icon(
+            has_rom,
+            driver_status,
+            image,
+        )
+
+        if node:
+            siblings = node.parent.children if node.parent else self._root_nodes
+            index = self.createIndex(siblings.index(node), 0, node)
+            self.dataChanged.emit(index, index, [Qt.ItemDataRole.DecorationRole])
+
+    def _build_composite_icon(self, has_rom: bool, driver_status: str, real_image: Optional[QImage]) -> QIcon:
+        """Compone [cuadro de estado][ícono propio del rom] en el hilo gráfico."""
         color = QColor(self._STATUS_COLORS.get(driver_status, "#10b981")) if has_rom else QColor("#6b7280")
 
         canvas = QPixmap(self._COMPOSITE_WIDTH, self._ICON_SIZE)
@@ -234,72 +309,26 @@ class GameTableModel(QAbstractItemModel):
         painter.setPen(QColor("#1f2937"))
         painter.drawRoundedRect(0, 2, self._SQUARE_WIDTH, self._ICON_SIZE - 4, 2, 2)
 
-        if real_pixmap and not real_pixmap.isNull():
-            scaled = real_pixmap.scaled(
-                self._ICON_SIZE, self._ICON_SIZE,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            x = self._SQUARE_WIDTH + self._ICON_SPACING + (self._ICON_SIZE - scaled.width()) // 2
-            y = (self._ICON_SIZE - scaled.height()) // 2
-            painter.drawPixmap(x, y, scaled)
-        # Si no hay ícono propio, el espacio queda transparente (alineación consistente entre filas)
+        if real_image and not real_image.isNull():
+            real_pixmap = QPixmap.fromImage(real_image)
+            x = self._SQUARE_WIDTH + self._ICON_SPACING + (self._ICON_SIZE - real_pixmap.width()) // 2
+            y = (self._ICON_SIZE - real_pixmap.height()) // 2
+            painter.drawPixmap(x, y, real_pixmap)
 
         painter.end()
         return QIcon(canvas)
 
-    def _load_pixmap_from_folder(self, rom_name: str) -> Optional[QPixmap]:
-        icons_dir = PathHelper.get_dir("icons")
-        for ext in (".ico", ".png"):
-            icon_path = icons_dir / f"{rom_name}{ext}"
-            if icon_path.exists():
-                pixmap = QPixmap(str(icon_path))
-                if not pixmap.isNull():
-                    return pixmap
-        return None
-
-    def _load_pixmap_from_zip(self, rom_name: str) -> Optional[QPixmap]:
-        self._ensure_icon_zip_index()
-        if not self._icon_zip:
-            return None
-
-        for ext in (".ico", ".png"):
-            entry = self._icon_zip_names.get(f"{rom_name}{ext}")
-            if entry:
-                try:
-                    pixmap = QPixmap()
-                    pixmap.loadFromData(self._icon_zip.read(entry))
-                    if not pixmap.isNull():
-                        return pixmap
-                except Exception:
-                    return None
-        return None
-
-    def _ensure_icon_zip_index(self):
-        """Indexa icons.zip una sola vez (convención de packs de iconos MAMEUI/MAMEP sin descomprimir)."""
-        if self._icon_zip_loaded:
-            return
-        self._icon_zip_loaded = True
-
-        mame_exe = PathHelper.get_mame_executable()
-        root_dir = mame_exe.parent if mame_exe and mame_exe.exists() else PathHelper.get_base_dir()
-        zip_path = root_dir / "icons.zip"
-        if not zip_path.exists():
-            return
-
-        try:
-            self._icon_zip = zipfile.ZipFile(zip_path, "r")
-            self._icon_zip_names = {Path(name).name.lower(): name for name in self._icon_zip.namelist()}
-        except Exception:
-            self._icon_zip = None
-
     def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole):
-        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
+        if orientation != Qt.Orientation.Horizontal:
+            return None
+        if role == Qt.ItemDataRole.DisplayRole:
             name = self.COLUMNS[section]
             if section == self._sort_column:
                 arrow = "▲" if self._sort_order == Qt.SortOrder.AscendingOrder else "▼"
                 return f"{name} {arrow}"
             return name
+        if role == Qt.ItemDataRole.TextAlignmentRole:
+            return self._text_alignment(section)
         return None
 
 
@@ -322,6 +351,7 @@ class GameTableView(QTreeView):
         self.bg_pixmap: Optional[QPixmap] = None
         self.custom_folders_provider = None  # Callable[[], List[str]] inyectado por MainWindow
         self._load_bg_pixmap()
+        self._expanded_roms: set[str] = set()
 
         self.setRootIsDecorated(True)
         self.setUniformRowHeights(True)
@@ -332,7 +362,11 @@ class GameTableView(QTreeView):
         self.setSortingEnabled(True)
         self.header().setSortIndicatorShown(False)  # usamos flecha de texto propia en el título de columna
         self.sortByColumn(0, Qt.SortOrder.AscendingOrder)
-        self.expandAll()
+
+        # Mantener solo las ramas expandidas por el usuario, sin recorrer y
+        # expandir miles de clones cada vez que se reconstruye el modelo.
+        self.expanded.connect(self._on_node_expanded)
+        self.collapsed.connect(self._on_node_collapsed)
 
         # Menú contextual de Clic Derecho
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -349,8 +383,35 @@ class GameTableView(QTreeView):
 
     def setModel(self, model):
         super().setModel(model)
-        model.modelReset.connect(self.expandAll)
-        self.expandAll()
+        model.modelReset.connect(self._restore_expanded)
+
+    def _on_node_expanded(self, index: QModelIndex):
+        game = self.model().get_game(index) if self.model() else None
+        if game:
+            self._expanded_roms.add(game.get("rom_name", ""))
+
+    def _on_node_collapsed(self, index: QModelIndex):
+        game = self.model().get_game(index) if self.model() else None
+        if game:
+            self._expanded_roms.discard(game.get("rom_name", ""))
+
+    def _restore_expanded(self):
+        """Restaura por nombre de ROM las ramas abiertas antes de un filtro."""
+        if not self._expanded_roms:
+            return
+
+        model: GameTableModel = self.model()
+
+        def restore(nodes: List[GameNode], parent: QModelIndex = QModelIndex()):
+            for row, node in enumerate(nodes):
+                index = model.index(row, 0, parent)
+                rom_name = node.game.get("rom_name", "")
+                if node.children and rom_name in self._expanded_roms:
+                    self.expand(index)
+                if node.children:
+                    restore(node.children, index)
+
+        restore(model._root_nodes)
 
     def _load_bg_pixmap(self):
         bg_dir = PathHelper.get_dir("bkground")
@@ -372,6 +433,24 @@ class GameTableView(QTreeView):
             )
             painter.end()
         super().paintEvent(event)
+        self._paint_column_guides()
+
+    def _paint_column_guides(self):
+        """Dibuja separadores sutiles usando la geometría real del header."""
+        model = self.model()
+        if not model:
+            return
+        painter = QPainter(self.viewport())
+        pen = QPen(QColor(45, 50, 72, 110))
+        pen.setStyle(Qt.PenStyle.DotLine)
+        pen.setWidth(1)
+        painter.setPen(pen)
+        header = self.header()
+        for column in range(model.columnCount() - 1):
+            x = header.sectionViewportPosition(column) + self.columnWidth(column)
+            if 0 < x < self.viewport().width():
+                painter.drawLine(x, 0, x, self.viewport().height())
+        painter.end()
 
     def _show_context_menu(self, pos: QPoint):
         index = self.indexAt(pos)

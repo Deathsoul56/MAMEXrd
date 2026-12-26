@@ -34,13 +34,15 @@ class ROMScannerThread(QThread):
                 existing_roms.add(entry.name.lower())
 
         # Actualizar en base de datos
-        with self.db_manager.get_connection() as conn:
+        with self.db_manager.connection() as conn:
             # Primero resetear estado
             conn.execute("UPDATE games SET has_rom = 0")
             
-            # Marcar existentes
-            for rom in existing_roms:
-                conn.execute("UPDATE games SET has_rom = 1 WHERE rom_name = ?", (rom,))
+            # Marcar existentes en lote dentro de la misma transacción
+            conn.executemany(
+                "UPDATE games SET has_rom = 1 WHERE rom_name = ?",
+                ((rom,) for rom in sorted(existing_roms)),
+            )
             
             conn.commit()
 
