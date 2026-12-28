@@ -85,8 +85,7 @@ class FolderListDock(QDockWidget):
         # Categoría: Año (Year) desde la BD
         year_root = QTreeWidgetItem(["Year"])
         year_root.setData(0, Qt.ItemDataRole.UserRole, ("root", "year"))
-        years = self.db_manager.get_years()
-        for y in years[:30]:  # Mostrar principales 30 años
+        for y in self.db_manager.get_years():
             child = QTreeWidgetItem([y])
             child.setData(0, Qt.ItemDataRole.UserRole, ("year", y))
             year_root.addChild(child)

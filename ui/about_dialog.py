@@ -6,7 +6,7 @@ from PyQt6.QtCore import Qt, QPoint
 from utils.app_icon import get_app_icon
 from ui.styles import current_colors
 
-MAMEXRD_VERSION = "v0.3"
+from utils.version import MAMEXRD_VERSION
 
 
 class AboutDialog(QDialog):

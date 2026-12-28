@@ -3,7 +3,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QLabel, QHeaderView, QMessageBox, QToolBar, QMenu, QStatusBar,
     QInputDialog
 )
-from PyQt6.QtCore import Qt, QItemSelection, QTimer, QElapsedTimer
+from PyQt6.QtCore import Qt, QItemSelection, QTimer, QElapsedTimer, QProcess
 from PyQt6.QtGui import QAction, QActionGroup, QIcon
 from pathlib import Path
 from typing import Optional
@@ -28,6 +28,7 @@ from ui.styles import THEMES, DEFAULT_THEME_ID, apply_theme, is_valid_theme_id
 from utils.path_helper import PathHelper
 from utils.config_manager import ConfigManager
 from utils.game_regions import get_region_label, get_regions_for_title
+from utils.version import MAMEXRD_VERSION
 
 class MainWindow(QMainWindow):
     """
@@ -42,7 +43,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MAMEXrd 0.1 - MAME 0.289 (mame0289)")
+        self.setWindowTitle(f"MAMEXrd {MAMEXRD_VERSION}")
         self.resize(1280, 760)
 
         self.db_manager = DatabaseManager()
@@ -81,10 +82,30 @@ class MainWindow(QMainWindow):
         self._sync_favorites()
         self._load_games()
         self._restore_last_category()
+        self._detect_mame_version()
 
         # Importar una vez por instalación/cambio del core, no en cada arranque.
         if self._catalog_needs_import():
             self._on_import_full_romset()
+
+    def _detect_mame_version(self):
+        """Consulta `mame -version` sin bloquear la UI y lo muestra en el título."""
+        mame_exe = PathHelper.get_mame_executable()
+        if not mame_exe or not mame_exe.exists():
+            return
+        process = QProcess(self)
+        self._version_process = process
+
+        def on_finished(exit_code, _status):
+            text = bytes(process.readAllStandardOutput()).decode("utf-8", "replace").strip()
+            first_line = text.splitlines()[0].strip() if text else ""
+            if exit_code == 0 and first_line:
+                self.setWindowTitle(f"MAMEXrd {MAMEXRD_VERSION} - MAME {first_line}")
+            process.deleteLater()
+
+        process.finished.connect(on_finished)
+        process.errorOccurred.connect(lambda _error: process.deleteLater())
+        process.start(str(mame_exe), ["-version"])
 
     def _restore_window_state(self):
         """Restaura posición, tamaño y layout de docks guardados del último cierre."""
