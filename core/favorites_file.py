@@ -62,33 +62,33 @@ def read_favorites_file(path: Path) -> Tuple[Set[str], str]:
             continue
         if value.startswith("[") or value.endswith("]"):
             if not (value.startswith("[") and value.endswith("]")):
-                raise FavoritesFormatError(f"Línea {line_number}: sección mal formada.")
+                raise FavoritesFormatError(f"Line {line_number}: malformed section.")
             section = value[1:-1].strip().upper()
             if section not in _VALID_SECTIONS:
-                raise FavoritesFormatError(f"Línea {line_number}: sección desconocida [{section}].")
+                raise FavoritesFormatError(f"Line {line_number}: unknown section [{section}].")
             continue
 
         if has_root_section:
             if section == "ROOT_FOLDER":
                 if not _ROM_NAME_RE.fullmatch(value):
                     raise FavoritesFormatError(
-                        f"Línea {line_number}: nombre de ROM inválido '{value}'."
+                        f"Line {line_number}: invalid ROM name '{value}'."
                     )
                 rom_names.add(value.lower())
             elif not _SETTINGS_LINE_RE.fullmatch(value):
                 raise FavoritesFormatError(
-                    f"Línea {line_number}: configuración inválida '{value}'."
+                    f"Line {line_number}: invalid setting '{value}'."
                 )
         elif not section:
             # Formato manual sencillo: una ROM por línea, sin secciones.
             if not _ROM_NAME_RE.fullmatch(value):
                 raise FavoritesFormatError(
-                    f"Línea {line_number}: texto inválido '{value}'."
+                    f"Line {line_number}: invalid text '{value}'."
                 )
             rom_names.add(value.lower())
         elif not _SETTINGS_LINE_RE.fullmatch(value):
             raise FavoritesFormatError(
-                f"Línea {line_number}: configuración inválida '{value}'."
+                f"Line {line_number}: invalid setting '{value}'."
             )
 
     return rom_names, file_hash

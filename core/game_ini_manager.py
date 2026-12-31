@@ -38,7 +38,7 @@ class GameIniManager(IniKeyValueStore):
                     if parsed:
                         self.settings[parsed[0]] = parsed[1]
         except Exception as e:
-            print(f"Error cargando {self.ini_filename}: {e}")
+            print(f"Error loading {self.ini_filename}: {e}")
 
     def clear(self, key: str):
         """Quita el override de una clave: el juego vuelve a heredar el valor global de mame.ini."""

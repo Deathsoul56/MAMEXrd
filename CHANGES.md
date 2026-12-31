@@ -11,6 +11,9 @@
 - F5 (Audit) muestra una animación de progreso y ignora pulsaciones repetidas mientras escanea.
 - Sistema de temas (Options > Theme) y tema oscuro unificado entre Windows 10 y 11.
 - El filtro Year lista todos los años del catálogo (antes solo mostraba los 30 más recientes).
+- Botón circular "X" en la barra de búsqueda para borrar el texto.
+- Clic derecho en el encabezado para mostrar/ocultar columnas (excepto Description); se recuerdan entre sesiones.
+- Todos los textos de la interfaz y los mensajes de error en inglés.
 - Ejecutable único `MAMEXrd.exe` (Nuitka `--onefile`), sin DLLs sueltas.
 - El título de la ventana muestra la versión de MAMEXrd y la de MAME detectada; la versión sale de un único archivo (`utils/version.py`) y `scripts/bump_version.py` + `package_release.py --build` automatizan el release.
 

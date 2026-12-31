@@ -65,6 +65,10 @@ class DatabaseManager:
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_games_manufacturer ON games(manufacturer);")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_games_year ON games(year);")
 
+            # Migración: valores "Desconocido" de versiones anteriores pasan a "Unknown".
+            cursor.execute("UPDATE games SET year = 'Unknown' WHERE year = 'Desconocido'")
+            cursor.execute("UPDATE games SET manufacturer = 'Unknown' WHERE manufacturer = 'Desconocido'")
+
             # Tabla de listas / carpetas personalizadas (compatibilidad con Favorites.ini)
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS custom_folders (
@@ -258,7 +262,7 @@ class DatabaseManager:
         query = """
             SELECT manufacturer, COUNT(*) as cnt 
             FROM games 
-            WHERE manufacturer IS NOT NULL AND manufacturer != '' AND manufacturer != 'Desconocido'
+            WHERE manufacturer IS NOT NULL AND manufacturer != '' AND manufacturer NOT IN ('Desconocido', 'Unknown')
             GROUP BY manufacturer 
             HAVING cnt >= 1 
             ORDER BY manufacturer ASC
@@ -272,7 +276,7 @@ class DatabaseManager:
         query = """
             SELECT DISTINCT year 
             FROM games 
-            WHERE year IS NOT NULL AND year != '' AND year != 'Desconocido'
+            WHERE year IS NOT NULL AND year != '' AND year NOT IN ('Desconocido', 'Unknown')
             ORDER BY year DESC
         """
         with self.connection() as conn:

@@ -69,7 +69,8 @@ class FirstBootDialog(QDialog):
             self,
             "Select MAME executable",
             str(PathHelper.get_base_dir()),
-            "MAME executables (mame.exe mame*.exe);;All files (*.*)"
+            "MAME executables (mame.exe mame*.exe);;All files (*.*)",
+            options=QFileDialog.Option.DontUseNativeDialog,
         )
         if file_path:
             self.path_input.setText(file_path)

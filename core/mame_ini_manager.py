@@ -54,7 +54,7 @@ class MAMEIniManager(IniKeyValueStore):
                     if parsed:
                         self.settings[parsed[0]] = parsed[1]
         except Exception as e:
-            print(f"Error cargando mame.ini: {e}")
+            print(f"Error loading mame.ini: {e}")
 
     def save(self) -> bool:
         """Escribe los cambios actualizados en el archivo .ini."""

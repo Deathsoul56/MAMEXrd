@@ -79,4 +79,4 @@ class MediaPreviewPanel(QFrame):
             )
             target_label.setPixmap(scaled)
         else:
-            target_label.setText(f"Sin {folder[:-1]} disponible")
+            target_label.setText(f"No {folder[:-1]} available")

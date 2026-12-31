@@ -96,7 +96,7 @@ class DATIndexTask(QRunnable):
             entries = DATParser.parse_file(self.dat_path)
             final_stat = self.dat_path.stat()
             if (final_stat.st_size, final_stat.st_mtime_ns) != (stat.st_size, stat.st_mtime_ns):
-                raise RuntimeError("El archivo cambió mientras se estaba indexando; vuelve a intentarlo.")
+                raise RuntimeError("The file changed while it was being indexed; please try again.")
 
             self.db_manager.replace_dat_entries(
                 self.filename,

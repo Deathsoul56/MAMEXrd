@@ -4,7 +4,7 @@ from PyQt6.QtWidgets import (
     QInputDialog
 )
 from PyQt6.QtCore import Qt, QItemSelection, QTimer, QElapsedTimer, QProcess
-from PyQt6.QtGui import QAction, QActionGroup, QIcon
+from PyQt6.QtGui import QAction, QActionGroup, QIcon, QPixmap, QPainter, QPen, QColor
 from pathlib import Path
 from typing import Optional
 
@@ -24,7 +24,7 @@ from ui.settings_dialog import MAMESettingsDialog
 from ui.game_settings_dialog import GameSettingsDialog
 from ui.loading_dialog import LoadingDialog
 from ui.about_dialog import AboutDialog
-from ui.styles import THEMES, DEFAULT_THEME_ID, apply_theme, is_valid_theme_id
+from ui.styles import THEMES, DEFAULT_THEME_ID, apply_theme, is_valid_theme_id, current_colors
 from utils.path_helper import PathHelper
 from utils.config_manager import ConfigManager
 from utils.game_regions import get_region_label, get_regions_for_title
@@ -160,11 +160,12 @@ class MainWindow(QMainWindow):
         self.config_manager.set_window_geometry(bytes(self.saveGeometry()))
         self.config_manager.set_window_state(bytes(self.saveState()))
         self.config_manager.set_expanded_roms(self.table_view.expanded_roms)
-        self.config_manager.set_table_column_widths([
-            self.table_view.columnWidth(column)
-            for column in range(self.table_model.columnCount())
-        ])
+        self._save_column_layout()
         super().closeEvent(event)
+
+    def _save_column_layout(self):
+        self.config_manager.set_table_column_widths(self.table_view.column_widths())
+        self.config_manager.set_hidden_columns(self.table_view.hidden_columns)
 
     def _check_first_boot(self):
         mame_exe = PathHelper.get_mame_executable()
@@ -184,7 +185,7 @@ class MainWindow(QMainWindow):
         try:
             fingerprint = get_mame_fingerprint(mame_exe)
         except OSError as exc:
-            print(f"No se pudo comprobar la huella de MAME: {exc}")
+            print(f"Could not check the MAME fingerprint: {exc}")
             return False
         return (
             not self.all_games
@@ -268,6 +269,7 @@ class MainWindow(QMainWindow):
     def _on_theme_selected(self, theme_id: str):
         apply_theme(QApplication.instance(), theme_id)
         self.config_manager.set_theme(theme_id)
+        self._search_clear_action.setIcon(self._build_clear_icon())
 
     def _init_toolbar(self):
         toolbar = QToolBar("Main Toolbar")
@@ -305,7 +307,43 @@ class MainWindow(QMainWindow):
         self.search_bar.setObjectName("searchBar")
         self.search_bar.setPlaceholderText("🔍 Search game by title or ROM...")
         self.search_bar.setMaximumWidth(300)
+        self._search_clear_action = self.search_bar.addAction(
+            self._build_clear_icon(), QLineEdit.ActionPosition.TrailingPosition
+        )
+        self._search_clear_action.setToolTip("Clear search")
+        self._search_clear_action.setVisible(False)
+        self._search_clear_action.triggered.connect(self._clear_search)
+        self.search_bar.textChanged.connect(
+            lambda text: self._search_clear_action.setVisible(bool(text))
+        )
         toolbar.addWidget(self.search_bar)
+
+    @staticmethod
+    def _build_clear_icon() -> QIcon:
+        """Botón circular con una X, coloreado según el tema activo."""
+        colors = current_colors()
+        size = 32
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(colors.text_muted))
+        painter.drawEllipse(3, 3, size - 6, size - 6)
+        pen = QPen(QColor(colors.bg_window))
+        pen.setWidthF(3.0)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        margin = 11
+        painter.drawLine(margin, margin, size - margin, size - margin)
+        painter.drawLine(size - margin, margin, margin, size - margin)
+        painter.end()
+        return QIcon(pixmap)
+
+    def _clear_search(self):
+        self.search_bar.clear()
+        self._flush_search()
+        self.search_bar.setFocus()
 
     def _init_docks(self):
         self.folder_dock = FolderListDock(self.db_manager, self)
@@ -333,6 +371,8 @@ class MainWindow(QMainWindow):
             widths = self.DEFAULT_COLUMN_WIDTHS
         for column, width in enumerate(widths):
             self.table_view.setColumnWidth(column, width)
+        self.table_view.set_hidden_columns(self.config_manager.get_hidden_columns())
+        self.table_view.columns_changed.connect(self._save_column_layout)
         self.table_view._expanded_roms = set(self.config_manager.get_expanded_roms())
         self.table_view.custom_folders_provider = self.db_manager.get_custom_folders
 

@@ -83,16 +83,16 @@ class RomsetImportThread(QThread):
     def run(self):
         mame_exe = PathHelper.get_mame_executable()
         if not mame_exe or not mame_exe.exists():
-            self.import_error.emit("No se encontró mame.exe. Configura su ruta antes de importar el romset.")
+            self.import_error.emit("mame.exe was not found. Configure its path before importing the romset.")
             return
 
         try:
             fingerprint = get_mame_fingerprint(mame_exe)
         except OSError as exc:
-            self.import_error.emit(f"No se pudo identificar mame.exe: {exc}")
+            self.import_error.emit(f"Could not identify mame.exe: {exc}")
             return
 
-        self.progress.emit("Ejecutando mame.exe -listxml en modo streaming...")
+        self.progress.emit("Running mame.exe -listxml (streaming)...")
         process: Optional[subprocess.Popen] = None
         try:
             # stderr va a un archivo temporal para no bloquear el pipe ni acumular RAM.
@@ -105,12 +105,12 @@ class RomsetImportThread(QThread):
                     creationflags=subprocess.CREATE_NO_WINDOW,
                 )
                 if process.stdout is None:
-                    raise RuntimeError("No se pudo abrir la salida XML de mame.exe.")
+                    raise RuntimeError("Could not open the XML output of mame.exe.")
 
                 try:
                     with self.db_manager.connection() as conn:
                         conn.execute("CREATE TEMP TABLE _current_machines (rom_name TEXT PRIMARY KEY)")
-                        self.progress.emit("Analizando e importando catálogo XML por lotes...")
+                        self.progress.emit("Parsing and importing the XML catalog in batches...")
                         try:
                             count = self._parse_stream(process.stdout, conn)
                         finally:
@@ -120,14 +120,14 @@ class RomsetImportThread(QThread):
                         if return_code != 0:
                             stderr_file.seek(0)
                             detail = stderr_file.read(8192).decode("utf-8", errors="ignore").strip()
-                            message = f"mame.exe -listxml terminó con código {return_code}."
+                            message = f"mame.exe -listxml exited with code {return_code}."
                             if detail:
                                 message += f"\n{detail}"
                             raise RuntimeError(message)
                         if count == 0:
-                            raise RuntimeError("mame.exe -listxml no devolvió máquinas.")
+                            raise RuntimeError("mame.exe -listxml returned no machines.")
                         if get_mame_fingerprint(mame_exe) != fingerprint:
-                            raise RuntimeError("mame.exe cambió durante la importación; vuelve a intentarlo.")
+                            raise RuntimeError("mame.exe changed during the import; please try again.")
 
                         # Solo se purga después de importar y validar el catálogo completo.
                         conn.execute(
@@ -157,7 +157,7 @@ class RomsetImportThread(QThread):
                     self._stop_process(process)
                     raise
         except Exception as exc:
-            self.import_error.emit(f"Error importando el catálogo: {exc}")
+            self.import_error.emit(f"Error importing the catalog: {exc}")
             return
 
         self.import_finished.emit(count)
@@ -191,7 +191,7 @@ class RomsetImportThread(QThread):
             imported += len(rows)
             rows.clear()
             if imported % 5000 == 0:
-                self.progress.emit(f"Importados {imported} juegos...")
+                self.progress.emit(f"Imported {imported} games...")
 
         def consume_events():
             for event, element in parser.read_events():
@@ -246,12 +246,12 @@ class RomsetImportThread(QThread):
         description = machine.find("description")
         title = description.text if description is not None and description.text else rom_name
         year_element = machine.find("year")
-        year = year_element.text if year_element is not None and year_element.text else "Desconocido"
+        year = year_element.text if year_element is not None and year_element.text else "Unknown"
         manufacturer_element = machine.find("manufacturer")
         manufacturer = (
             manufacturer_element.text
             if manufacturer_element is not None and manufacturer_element.text
-            else "Desconocido"
+            else "Unknown"
         )
         driver_element = machine.find("driver")
         driver_status = driver_element.get("status", "good") if driver_element is not None else "good"

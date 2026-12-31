@@ -134,6 +134,19 @@ class ConfigManager:
         self.config["Table"]["column_widths"] = ",".join(str(width) for width in widths)
         self.save_config()
 
+    def get_hidden_columns(self) -> List[int]:
+        raw = self.config.get("Table", "hidden_columns", fallback="")
+        try:
+            return [int(value) for value in raw.split(",") if value.strip()]
+        except ValueError:
+            return []
+
+    def set_hidden_columns(self, columns: List[int]):
+        if "Table" not in self.config:
+            self.config["Table"] = {}
+        self.config["Table"]["hidden_columns"] = ",".join(str(c) for c in columns)
+        self.save_config()
+
     def get_expanded_roms(self) -> List[str]:
         raw = self.config.get("Table", "expanded_roms", fallback="")
         return [name.strip() for name in raw.split(",") if name.strip()]

@@ -44,7 +44,7 @@ class LoadingDialog(QDialog):
     con -listxml), evitando la sensación de que la app se congeló.
     """
 
-    def __init__(self, parent=None, message: str = "Cargando..."):
+    def __init__(self, parent=None, message: str = "Loading..."):
         super().__init__(parent)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
         self.setWindowModality(Qt.WindowModality.ApplicationModal)

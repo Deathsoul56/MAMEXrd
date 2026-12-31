@@ -36,7 +36,7 @@ class FavoritesSyncManager:
             except OSError as exc:
                 self.db_manager.favorites_export_paused = True
                 self.last_error = str(exc)
-                print(f"No se pudo leer Favorites.ini: {exc}")
+                print(f"Could not read Favorites.ini: {exc}")
                 return "deferred"
 
         db_roms = self.db_manager.get_favorite_roms()
@@ -72,7 +72,7 @@ class FavoritesSyncManager:
             self._create_backups(db_roms)
         except OSError as exc:
             self.db_manager.favorites_export_paused = True
-            print(f"No se pudieron crear las copias de seguridad: {exc}")
+            print(f"Could not create the backups: {exc}")
             return "deferred"
 
         if choice in {"file", "merge"}:
@@ -90,7 +90,7 @@ class FavoritesSyncManager:
             shutil.copy2(self.favorites_path, invalid_path)
         except OSError as exc:
             self.db_manager.favorites_export_paused = True
-            self.last_error = f"{self.last_error}\nNo se pudo respaldar el archivo: {exc}"
+            self.last_error = f"{self.last_error}\nCould not back up the file: {exc}"
             return "deferred"
 
         self.db_manager.favorites_export_paused = False

@@ -63,7 +63,7 @@ class MAMEInfoParser:
         Ejecuta `mame.exe -listfull` para obtener títulos limpios y oficiales de las ROMs.
         """
         if not self.mame_exe.exists():
-            print(f"mame.exe no encontrado en: {self.mame_exe}")
+            print(f"mame.exe not found at: {self.mame_exe}")
             return 0
 
         cmd = [str(self.mame_exe), "-listfull"]
@@ -96,12 +96,12 @@ class MAMEInfoParser:
                         updates
                     )
                     conn.commit()
-                print(f"Títulos actualizados para {len(updates)} juegos vía -listfull.")
+                print(f"Titles updated for {len(updates)} games via -listfull.")
                 return len(updates)
 
         except Exception as e:
             import traceback
-            print(f"Excepción en update_titles_from_listfull: {e}")
+            print(f"Exception in update_titles_from_listfull: {e}")
             traceback.print_exc()
 
         return 0
@@ -138,10 +138,10 @@ class MAMEInfoParser:
                     title = desc_elem.text if desc_elem is not None else rom_name
 
                     year_elem = machine.find("year")
-                    year = year_elem.text if year_elem is not None else "Desconocido"
+                    year = year_elem.text if year_elem is not None else "Unknown"
 
                     manuf_elem = machine.find("manufacturer")
-                    manufacturer = manuf_elem.text if manuf_elem is not None else "Desconocido"
+                    manufacturer = manuf_elem.text if manuf_elem is not None else "Unknown"
 
                     driver_elem = machine.find("driver")
                     driver_status = driver_elem.get("status", "good") if driver_elem is not None else "good"
@@ -167,7 +167,7 @@ class MAMEInfoParser:
                     total_updated += len(updates)
 
             except Exception as e:
-                print(f"Excepción parseando XML para lote {i}: {e}")
+                print(f"Exception parsing XML for batch {i}: {e}")
 
-        print(f"Metadatos completos XML actualizados para {total_updated} juegos.")
+        print(f"Full XML metadata updated for {total_updated} games.")
         return total_updated

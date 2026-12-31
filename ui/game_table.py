@@ -345,6 +345,7 @@ class GameTableView(QTreeView):
     add_to_folder_requested = pyqtSignal(str, str)  # (rom_name, folder_name)
     new_folder_requested = pyqtSignal(str)  # (rom_name) -> main_window pide el nombre y crea la carpeta
     video_settings_requested = pyqtSignal(str)
+    columns_changed = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -352,6 +353,7 @@ class GameTableView(QTreeView):
         self.custom_folders_provider = None  # Callable[[], List[str]] inyectado por MainWindow
         self._load_bg_pixmap()
         self._expanded_roms: set[str] = set()
+        self._hidden_widths: Dict[int, int] = {}
 
         self.setRootIsDecorated(True)
         self.setUniformRowHeights(True)
@@ -361,6 +363,8 @@ class GameTableView(QTreeView):
         self.setAlternatingRowColors(True)
         self.setSortingEnabled(True)
         self.header().setSortIndicatorShown(False)  # usamos flecha de texto propia en el título de columna
+        self.header().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.header().customContextMenuRequested.connect(self._show_header_menu)
         self.sortByColumn(0, Qt.SortOrder.AscendingOrder)
 
         # Mantener solo las ramas expandidas por el usuario, sin recorrer y
@@ -443,6 +447,52 @@ class GameTableView(QTreeView):
         super().paintEvent(event)
         self._paint_column_guides()
 
+    @property
+    def hidden_columns(self) -> List[int]:
+        return [c for c in range(self.model().columnCount()) if self.isColumnHidden(c)]
+
+    def column_widths(self) -> List[int]:
+        """Anchuras reales; las columnas ocultas conservan la última anchura visible."""
+        return [
+            self._hidden_widths.get(c, self.columnWidth(c)) if self.isColumnHidden(c) else self.columnWidth(c)
+            for c in range(self.model().columnCount())
+        ]
+
+    def set_column_hidden(self, column: int, hidden: bool) -> None:
+        if column == 0 or column >= self.model().columnCount():
+            return  # Description siempre visible
+        if hidden and not self.isColumnHidden(column):
+            self._hidden_widths[column] = self.columnWidth(column)
+            self.setColumnHidden(column, True)
+        elif not hidden and self.isColumnHidden(column):
+            self.setColumnHidden(column, False)
+            width = self._hidden_widths.pop(column, 0)
+            if width >= 45:
+                self.setColumnWidth(column, width)
+        self.viewport().update()
+
+    def set_hidden_columns(self, columns) -> None:
+        for column in columns:
+            self.set_column_hidden(column, True)
+
+    def _show_header_menu(self, pos: QPoint):
+        model = self.model()
+        if not model:
+            return
+        menu = QMenu(self)
+        for column in range(1, model.columnCount()):
+            action = QAction(model.COLUMNS[column], menu)
+            action.setCheckable(True)
+            action.setChecked(not self.isColumnHidden(column))
+            action.toggled.connect(
+                lambda checked, col=column: (
+                    self.set_column_hidden(col, not checked),
+                    self.columns_changed.emit(),
+                )
+            )
+            menu.addAction(action)
+        menu.exec(self.header().mapToGlobal(pos))
+
     def _paint_column_guides(self):
         """Dibuja separadores sutiles usando la geometría real del header."""
         model = self.model()
@@ -455,6 +505,8 @@ class GameTableView(QTreeView):
         painter.setPen(pen)
         header = self.header()
         for column in range(model.columnCount() - 1):
+            if header.isSectionHidden(column):
+                continue
             x = header.sectionViewportPosition(column) + self.columnWidth(column)
             if 0 < x < self.viewport().width():
                 painter.drawLine(x, 0, x, self.viewport().height())

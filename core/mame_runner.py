@@ -27,7 +27,7 @@ class MAMERunner(QObject):
         """Inicia un juego invocando mame.exe desde el directorio del ejecutable."""
         mame_exe = PathHelper.get_mame_executable()
         if not mame_exe or not mame_exe.exists():
-            self.error.emit(f"No se encontró el ejecutable mame.exe.")
+            self.error.emit(f"The mame.exe executable was not found.")
             return False
 
         self.last_rom = rom_name
@@ -58,11 +58,11 @@ class MAMERunner(QObject):
                 err_msg = stdout_bytes.decode("utf-8", errors="ignore").strip()
 
             if not err_msg:
-                err_msg = f"MAME finalizó con código de salida {exit_code}."
+                err_msg = f"MAME exited with code {exit_code}."
 
-            self.error.emit(f"No se pudo ejecutar '{self.last_rom}':\n\n{err_msg}")
+            self.error.emit(f"Could not run '{self.last_rom}':\n\n{err_msg}")
         
         self.finished.emit(exit_code)
 
     def _on_error(self, error_code: QProcess.ProcessError):
-        self.error.emit(f"Error al iniciar el proceso MAME: {error_code}")
+        self.error.emit(f"Error starting the MAME process: {error_code}")
