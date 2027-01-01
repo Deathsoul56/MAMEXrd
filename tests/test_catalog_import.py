@@ -99,7 +99,7 @@ class Phase3Tests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True, dir=TEMP_ROOT)
         self.root = Path(self.temp.name)
         self.db = DatabaseManager(self.root / "cache.db")
         self.importer = RomsetImportThread(self.db)
@@ -208,7 +208,10 @@ class Phase3Tests(unittest.TestCase):
         mame.write_bytes(b"version one")
         fingerprint = get_mame_fingerprint(mame)
         self.db.set_metadata(CATALOG_FINGERPRINT_KEY, fingerprint)
-        window_state = SimpleNamespace(all_games=[{"rom_name": "pacman"}], db_manager=self.db)
+        self.assertFalse(self.db.has_games())
+        self.seed_ghost_and_existing()
+        self.assertTrue(self.db.has_games())
+        window_state = SimpleNamespace(db_manager=self.db)
 
         with patch.object(PathHelper, "get_mame_executable", return_value=mame):
             self.assertFalse(MainWindow._catalog_needs_import(window_state))

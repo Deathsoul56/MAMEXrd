@@ -33,7 +33,7 @@ One executable, no installer, no runtime to install: drop `MAMEXrd.exe` in your 
 | **Search** | Free text plus field filters (`year:1990-1995`, `mfr:capcom`, `region:usa`, `status:working`, `verified:bad`...), exact phrases and negation. Double-click the search bar for a list of filters. |
 | **Organization** | Folder List with favorites, manufacturer, year, region, driver status, originals/clones, recently/never played, ROM verification results and your own custom folders. |
 | **Views** | Classic list with nested clones, or a thumbnail grid of snapshots. Optional "Hide Clones". |
-| **ROMs** | Fast scan of `roms/` (F5) and real verification with `mame -verifyroms` (F6): Good / Best available / Bad. |
+| **ROMs** | **F5** scans `roms/` instantly; **F6** lets MAME verify what you own (`mame -verifyroms`): Good / Best available / Bad. |
 | **Media** | Title, Snapshot, Marquee, Flyer, Cabinet, Control Panel and PCB previews, plus `history.dat`, `mameinfo.dat` and driver information. |
 | **Configuration** | Edit `mame.ini`, `ui.ini` and `plugin.ini` from the UI, and create per-game overrides in `ini/<rom>.ini`. |
 | **Statistics** | Last played date, total play time and a "Recently Played" list. |
@@ -47,7 +47,7 @@ One executable, no installer, no runtime to install: drop `MAMEXrd.exe` in your 
 2. Copy it into your MAME folder, next to `mame.exe`, and run it.
 3. On first launch MAMEXrd looks for `mame.exe`. If it cannot find it, a setup dialog asks you to locate it (you can change it later in **Options > Configure MAME Executable...**).
 4. The game catalog is imported once from MAME (`-listxml`) and cached in `mame_cache.db`. It is imported again automatically only when you switch to a different MAME executable/version.
-5. Press **F5** to scan your `roms/` folder and mark which games you actually own.
+5. Press **F5** to scan your `roms/` folder, then **F6** to have MAME verify your games in the background.
 
 ![First launch](screenshots/MAMEX%20Primer%20Inicio.png)
 
@@ -59,7 +59,7 @@ The window title shows the MAMEXrd version and the MAME version it detected. The
 
 Type in the toolbar search bar and the list filters as you type (with a short debounce so typing stays smooth). Press `Enter` to apply it immediately, `Ctrl+F` to jump to it, and use the round **X** button to clear it. Search applies **on top of** the category currently selected in the Folder List, so you can, for example, open *Favorites* and search only within it.
 
-**Double-click the search bar** to open a menu with every advanced filter. Pick a filter and it is appended to what you already typed; filters with fixed values (`clone`, `available`, `verified`, `fav`, `played`, `status`) open a sub-menu with the complete term, the rest leave the cursor right after the colon so you can type the value.
+**Double-click the search bar** to open a menu with every advanced filter. Pick a filter and it is appended to what you already typed; filters with fixed values (`clone`, `available`, `playable`, `verified`, `fav`, `played`, `status`) open a sub-menu with the complete term, the rest leave the cursor right after the colon so you can type the value.
 
 ![Searching by text](screenshots/search-text.png)
 
@@ -92,7 +92,8 @@ Terms are separated by spaces and combined with **AND**. Field names are case-in
 | `rom:sf2` | ROM name (alias: `name`) |
 | `title:"art of"` | Title only (alias: `desc`) |
 | `clone:yes` / `clone:no` | Clones / originals |
-| `available:yes` / `available:no` | ROM present in `roms/` or not (alias: `have`) |
+| `available:yes` / `available:no` | Has its own ROM file in `roms/` or not (alias: `have`) |
+| `playable:yes` / `playable:no` | Can be played: own ROM, or a clone that runs with its parent's zip |
 | `verified:good`, `verified:best`, `verified:bad` | Result of the last ROM verification (alias: `verify`) |
 | `fav:yes` / `fav:no` | Favorites (alias: `favorite`) |
 | `played:yes` / `played:no` | Played at least once / never played |
@@ -125,7 +126,9 @@ The left dock organizes the whole catalog. Click a category to filter; the last 
 | Category | Shows |
 |---|---|
 | **All Arcades** | The whole catalog |
-| **Available / Unavailable Arcades** | Games with / without a ROM in `roms/` |
+| **Available Arcades** | Games with their own ROM file in `roms/` |
+| **Available Arcades (With Clones)** | The above plus clones that MAME verified as runnable with their parent's zip (see *Clones that use the parent's ROM* below) |
+| **Unavailable Arcades** | Games you cannot play: no ROM of their own and not verified as runnable with a parent's zip |
 | **Favorites** | Your favorites |
 | **Manufacturer** | One sub-folder per manufacturer |
 | **Year** | One sub-folder per year of the whole catalog |
@@ -149,7 +152,7 @@ Show or hide the dock with **Ctrl+1** or the **FOLDERS** toolbar button.
 - **Sortable columns:** click any header to sort ascending or descending (Year and Play Time sort numerically, not alphabetically).
 - **Clones nested under their parent:** expand or collapse a parent with its arrow; which parents are expanded is remembered between sessions.
 - **Hide Clones** (`Ctrl+H`, View menu): shows only the original sets. A clone whose parent is not in the current list is still shown, so nothing disappears by accident.
-- **Color-coded ROM column:** green = present or *Good*, amber = *Best available*, orange = *Bad*, red = missing (*No*).
+- **Two columns for your ROMs:** **ROM** says whether the game is available (green *Yes*, red *No*; a clone that MAME verified as runnable with its parent's zip counts as *Yes*), and **Verified** shows MAME's verdict: green *Good*, amber *Best available*, orange *Bad*, empty if it has not been verified.
 - **Customizable columns:** right-click the header to show or hide columns; drag the borders to resize. Widths and visibility persist. Columns: Description, Name, Year, Manufacturer, Region, Driver, ROM, Clone of, and optionally Last Played and Play Time.
 - **Live counters** in the status bar: games shown, current category and selected game.
 
@@ -184,12 +187,14 @@ Selecting a game fills the right-hand docks (toggle with **Ctrl+2** or the **MED
 
 ## ROM management
 
-- **Audit / Scan ROMs (F5):** scans `roms/` in the background (`.zip`, `.7z` and folder sets) and updates which games are available. An animation shows progress and repeated key presses are ignored while scanning. If `roms/` is missing or the database cannot be written, you get a clear *Scan Error* and your data is left untouched (the update is rolled back).
-- **Verify ROMs (F6):** runs `mame -verifyroms` in the background and marks each set **Good**, **Best available** or **Bad**. The result appears in the ROM column, in the **ROM Verification** folders and through `verified:` in the search. Press F6 again to cancel; partial results are kept. Results of games whose file disappears are cleared on the next scan.
+- **Scan ROMs (F5):** scans `roms/` in the background (`.zip`, `.7z` and folder sets) and updates which games you own, in about half a second. An animation shows progress and repeated key presses are ignored while scanning. If `roms/` is missing or the database cannot be written, you get a clear *Scan Error* and your data is left untouched (the update is rolled back). The scan only looks at files; it never guesses. Verification results of games whose file disappears are cleared.
+- **Verify ROMs (F6):** MAME verifies your games in the background (`mame -verifyroms`) and marks each set **Good**, **Best available** or **Bad**. Only the games that can exist are checked (the ones with a file of their own and the clones whose parent zip is present), so it takes about 20 seconds for a few hundred games instead of the minutes a full-catalog verification needs. Run F5 first so the list of candidates is up to date. The result appears in the **Verified** column, in the **ROM Verification** folders and through `verified:` in the search. Press F6 again while it verifies to cancel; partial results are kept.
+
+**Clones that use the parent's ROM.** In a merged romset the clone's files live inside the parent's zip, so a clone such as `25pacmano` has no `25pacmano.zip` and still runs. Whether that works depends on the contents of the parent's zip, so only MAME can tell: the scan never guesses, the verification decides. Every clone that MAME reports as *Good* or *Best available* turns green and is listed in **Available Arcades (With Clones)**, not in **Available Arcades** (which only holds games with a file of their own).
 
 ![ROM column with verification results](screenshots/rom-verification.png)
 
-*After pressing F6, the ROM column shows Good (green), Best available (amber) or Bad (orange).*
+*After F6, the Verified column shows Good (green), Best available (amber) or Bad (orange).*
 
 ![ROM Verification folders](screenshots/verify-folder.png)
 
@@ -267,8 +272,8 @@ Press **F1** in the app (*Help > Keyboard Shortcuts & Search Syntax*) for this l
 | Shortcut | Action |
 |---|---|
 | `Enter` / double-click | Play the selected game |
-| `F5` | Audit / scan the `roms/` folder |
-| `F6` | Verify ROMs with MAME (press again to cancel) |
+| `F5` | Scan the `roms/` folder |
+| `F6` | Verify ROMs with MAME (press again while verifying to cancel) |
 | `Ctrl+F` | Focus the search bar |
 | Double-click the search bar | Open the list of advanced filters |
 | `Ctrl+H` | Hide / show clones |
@@ -305,7 +310,7 @@ MAMEXrd also reads, but never modifies, MAME's own files: `mame.ini`, `ui.ini`, 
 |---|---|
 | **File** | Play Game, Exit |
 | **View** | Show / Hide Folders, Show / Hide Media, Hide Clones, Grid View, Search... |
-| **Options** | Audit / Scan ROMs, Verify ROMs, Import Full Romset, Configure MAME Executable, MAME Options (Core), Theme |
+| **Options** | Scan ROMs, Verify ROMs, Import Full Romset, Configure MAME Executable, MAME Options (Core), Theme |
 | **Help** | Keyboard Shortcuts & Search Syntax, About MAMEXrd |
 
 ![View menu](screenshots/menu-view.png)
@@ -349,6 +354,7 @@ The tests run Qt in `offscreen` mode and never touch a real MAME folder. GitHub 
 ### Building a release
 
 ```powershell
+pip install -r requirements-dev.txt        # adds Nuitka and pyflakes
 python scripts/bump_version.py X.Y        # updates utils/version.py and adds a CHANGES.md skeleton
 # fill in the new section of CHANGES.md
 python scripts/package_release.py --build # compiles with Nuitka --onefile and zips the result

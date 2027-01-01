@@ -7,17 +7,20 @@ from PyQt6.QtWidgets import QTreeView, QMenu
 from PyQt6.QtGui import QIcon, QImage, QPixmap, QPainter, QColor, QAction, QPen
 from core.image_loader import IconImageTask, IconSource
 from utils.game_regions import format_regions, get_regions_for_title
+from utils.game_state import is_playable
+from utils.lru_cache import LRUCache
 from utils.path_helper import PathHelper
 
 
 class GameNode:
     """Nodo del árbol de juegos: representa un juego padre o un clon anidado bajo su padre."""
-    __slots__ = ("game", "parent", "children")
+    __slots__ = ("game", "parent", "children", "row")
 
     def __init__(self, game: Dict[str, Any], parent: Optional["GameNode"] = None):
         self.game = game
         self.parent = parent
         self.children: List["GameNode"] = []
+        self.row = 0  # posición entre sus hermanos; la fija _sort_nodes_recursive
 
 
 class GameTableModel(QAbstractItemModel):
@@ -25,22 +28,26 @@ class GameTableModel(QAbstractItemModel):
     Modelo de árbol de juegos (Réplica del agrupamiento Padre/Clon de MAMEP/MAMEUI).
     Los juegos originales aparecen como nodos raíz y sus clones se anidan como hijos
     expandibles, en lugar de listarse todos en un único nivel plano.
-    Columns: Description | Name | Year | Manufacturer | Region | Driver | ROM | Clone of
+    Columns: Description | Name | Year | Manufacturer | Region | Driver | ROM | Verified | Clone of
              | Plays | Last Played | Play Time
     """
     COLUMNS = [
-        "Description", "Name", "Year", "Manufacturer", "Region", "Driver", "ROM", "Clone of",
+        "Description", "Name", "Year", "Manufacturer", "Region", "Driver", "ROM", "Verified", "Clone of",
         "Plays", "Last Played", "Play Time",
     ]
-    CENTER_COLUMNS = {2, 6, 8, 10}  # Year, ROM, Plays y Play Time
+    ICON_CACHE_LIMIT = 4000
+    CENTER_COLUMNS = {2, 6, 7, 9, 11}  # Year, ROM, Verified, Plays y Play Time
     # Columnas de estadísticas: ocultas por defecto para no recargar la tabla.
-    DEFAULT_HIDDEN_COLUMNS = (8, 9, 10)
+    DEFAULT_HIDDEN_COLUMNS = (9, 10, 11)
     # Columnas desactivadas: el código se conserva, pero siempre ocultas y fuera del menú.
-    DISABLED_COLUMNS = (8,)  # Plays
+    DISABLED_COLUMNS = (9,)  # Plays
+    VERIFIED_COLUMN = 7
+    # Columnas añadidas tras versiones anteriores: (posición, ancho) para migrar la disposición guardada.
+    VERIFIED_DEFAULT_WIDTH = 105
 
     def __init__(self, games: Optional[List[Dict[str, Any]]] = None):
         super().__init__()
-        self._icon_cache: Dict[str, Optional[QIcon]] = {}
+        self._icon_cache: LRUCache[str, QIcon] = LRUCache(self.ICON_CACHE_LIMIT)
         self._icon_pending: set[str] = set()
         self._icon_generation = 0
         self._icon_tasks = set()
@@ -67,24 +74,29 @@ class GameTableModel(QAbstractItemModel):
         elif column == 5:
             return (game.get("driver") or "").lower()
         elif column == 6:
-            return 1 if game.get("has_rom") else 0
+            return 1 if is_playable(game) else 0
         elif column == 7:
-            return (game.get("parent_rom") or ("1" if game.get("is_clone") else "")).lower()
+            return self._VERIFY_ORDER.get(str(game.get("verify_status") or ""), 0)
         elif column == 8:
-            return int(game.get("play_count") or 0)
+            return (game.get("parent_rom") or ("1" if game.get("is_clone") else "")).lower()
         elif column == 9:
-            return str(game.get("last_played") or "")
+            return int(game.get("play_count") or 0)
         elif column == 10:
+            return str(game.get("last_played") or "")
+        elif column == 11:
             return int(game.get("play_time_seconds") or 0)
         return ""
 
     _VERIFY_LABELS = {"good": "Good", "bestavailable": "Best available", "bad": "Bad"}
+    _VERIFY_ORDER = {"bad": 1, "bestavailable": 2, "good": 3}
+
+    @staticmethod
+    def _rom_display(game: Dict[str, Any]) -> str:
+        return "Yes" if is_playable(game) else "No"
 
     @classmethod
-    def _rom_display(cls, game: Dict[str, Any]) -> str:
-        if not game.get("has_rom"):
-            return "No"
-        return cls._VERIFY_LABELS.get(str(game.get("verify_status") or ""), "Yes")
+    def _verified_display(cls, game: Dict[str, Any]) -> str:
+        return cls._VERIFY_LABELS.get(str(game.get("verify_status") or ""), "")
 
     @staticmethod
     def _last_played_display(game: Dict[str, Any]) -> str:
@@ -131,8 +143,10 @@ class GameTableModel(QAbstractItemModel):
     def _sort_nodes_recursive(self, nodes: List[GameNode]):
         reverse = self._sort_order == Qt.SortOrder.DescendingOrder
         nodes.sort(key=lambda n: self._sort_key(n.game, self._sort_column), reverse=reverse)
-        for n in nodes:
-            self._sort_nodes_recursive(n.children)
+        for row, n in enumerate(nodes):
+            n.row = row
+            if n.children:
+                self._sort_nodes_recursive(n.children)
 
     def sort(self, column: int, order: Qt.SortOrder = Qt.SortOrder.AscendingOrder):
         self._sort_column = column
@@ -145,11 +159,10 @@ class GameTableModel(QAbstractItemModel):
 
         self._sort_nodes_recursive(self._root_nodes)
 
-        new_persistent = []
-        for idx, node in zip(old_persistent, old_nodes):
-            siblings = node.parent.children if node.parent else self._root_nodes
-            row = siblings.index(node)
-            new_persistent.append(self.createIndex(row, idx.column(), node))
+        new_persistent = [
+            self.createIndex(node.row, idx.column(), node)
+            for idx, node in zip(old_persistent, old_nodes)
+        ]
         self.changePersistentIndexList(old_persistent, new_persistent)
 
         self.layoutChanged.emit()
@@ -204,12 +217,20 @@ class GameTableModel(QAbstractItemModel):
         node = self._nodes_by_rom.get(rom_name)
         if node is None:
             return
-        siblings = node.parent.children if node.parent else self._root_nodes
-        row = siblings.index(node)
         self.dataChanged.emit(
-            self.createIndex(row, 0, node),
-            self.createIndex(row, len(self.COLUMNS) - 1, node),
+            self.createIndex(node.row, 0, node),
+            self.createIndex(node.row, len(self.COLUMNS) - 1, node),
         )
+
+    def flat_games(self) -> List[Dict[str, Any]]:
+        """Juegos visibles en el orden del árbol (cada padre seguido de sus clones)."""
+        games: List[Dict[str, Any]] = []
+        stack = list(reversed(self._root_nodes))
+        while stack:
+            node = stack.pop()
+            games.append(node.game)
+            stack.extend(reversed(node.children))
+        return games
 
     def game_count(self) -> int:
         """Juegos visibles en el modelo (raíces + clones anidados)."""
@@ -246,10 +267,7 @@ class GameTableModel(QAbstractItemModel):
         if parent_node is None:
             return QModelIndex()
 
-        grandparent = parent_node.parent
-        siblings = grandparent.children if grandparent else self._root_nodes
-        row = siblings.index(parent_node)
-        return self.createIndex(row, 0, parent_node)
+        return self.createIndex(parent_node.row, 0, parent_node)
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
         if parent.column() > 0:
@@ -284,29 +302,32 @@ class GameTableModel(QAbstractItemModel):
             elif col == 6:
                 return self._rom_display(game)
             elif col == 7:
-                return game.get("parent_rom", "") or ("Yes" if game.get("is_clone") else "")
+                return self._verified_display(game)
             elif col == 8:
+                return game.get("parent_rom", "") or ("Yes" if game.get("is_clone") else "")
+            elif col == 9:
                 plays = int(game.get("play_count") or 0)
                 return str(plays) if plays else ""
-            elif col == 9:
-                return self._last_played_display(game)
             elif col == 10:
+                return self._last_played_display(game)
+            elif col == 11:
                 return self.format_play_time(game.get("play_time_seconds") or 0)
 
         elif role == Qt.ItemDataRole.DecorationRole and col == 0:
             rom_name = game.get("rom_name", "")
             parent_rom = game.get("parent_rom", "") if game.get("is_clone") else ""
-            return self._get_game_icon(rom_name, parent_rom, bool(game.get("has_rom")), game.get("driver_status", "good"))
+            return self._get_game_icon(rom_name, parent_rom, is_playable(game), game.get("driver_status", "good"))
 
         elif role == Qt.ItemDataRole.TextAlignmentRole:
             return self._text_alignment(col)
 
         elif role == Qt.ItemDataRole.ForegroundRole:
-            if col == 6:  # Columna ROM (Good/Best available/Bad/Yes/No)
-                if not game.get("has_rom"):
-                    return QColor("#ef4444")
-                return QColor(self._VERIFY_COLORS.get(str(game.get("verify_status") or ""), "#10b981"))
-            if col == 0 and game.get("has_rom") and game.get("driver_status") == "preliminary":
+            if col == 6:  # Columna ROM (Yes/No)
+                return QColor("#10b981" if is_playable(game) else "#ef4444")
+            if col == 7:  # Columna Verified (Good/Best available/Bad)
+                color = self._VERIFY_COLORS.get(str(game.get("verify_status") or ""))
+                return QColor(color) if color else None
+            if col == 0 and is_playable(game) and game.get("driver_status") == "preliminary":
                 return QColor("#ef4444")  # Driver preliminary/no jugable (misma convención de color que MAMEP)
 
         return None
@@ -328,12 +349,12 @@ class GameTableModel(QAbstractItemModel):
 
     def _get_game_icon(self, rom_name: str, parent_rom: str = "", has_rom: bool = False, driver_status: str = "good") -> Optional[QIcon]:
         if rom_name in self._icon_cache:
-            return self._icon_cache[rom_name]
+            return self._icon_cache.get(rom_name)
 
         # data() nunca espera a disco: primero se devuelve el estado sin arte y
         # el icono real llega mediante dataChanged cuando el worker termina.
         placeholder = self._build_composite_icon(has_rom, driver_status, None)
-        self._icon_cache[rom_name] = placeholder
+        self._icon_cache.put(rom_name, placeholder)
         if rom_name and rom_name not in self._icon_pending:
             self._icon_pending.add(rom_name)
             if self._icon_source is None:
@@ -372,20 +393,15 @@ class GameTableModel(QAbstractItemModel):
 
         node = self._nodes_by_rom.get(rom_name)
         if node:
-            has_rom = bool(node.game.get("has_rom"))
+            has_rom = is_playable(node.game)
             driver_status = node.game.get("driver_status", "good")
         else:
             has_rom = result["has_rom"]
             driver_status = result["driver_status"]
-        self._icon_cache[rom_name] = self._build_composite_icon(
-            has_rom,
-            driver_status,
-            image,
-        )
+        self._icon_cache.put(rom_name, self._build_composite_icon(has_rom, driver_status, image))
 
         if node:
-            siblings = node.parent.children if node.parent else self._root_nodes
-            index = self.createIndex(siblings.index(node), 0, node)
+            index = self.createIndex(node.row, 0, node)
             self.dataChanged.emit(index, index, [Qt.ItemDataRole.DecorationRole])
 
     def _build_composite_icon(self, has_rom: bool, driver_status: str, real_image: Optional[QImage]) -> QIcon:
@@ -432,7 +448,6 @@ class GameTableView(QTreeView):
     play_requested = pyqtSignal(str)
     record_requested = pyqtSignal(str)
     favorite_toggled = pyqtSignal(str, bool)
-    audit_requested = pyqtSignal(str)
     properties_requested = pyqtSignal(str)
     add_to_folder_requested = pyqtSignal(str, str)  # (rom_name, folder_name)
     new_folder_requested = pyqtSignal(str)  # (rom_name) -> main_window pide el nombre y crea la carpeta
@@ -619,7 +634,6 @@ class GameTableView(QTreeView):
             return
 
         rom_name = game.get("rom_name", "")
-        title = game.get("title", "")
         is_fav = bool(game.get("is_favorite", False))
         driver = game.get("driver", "neogeo/neogeo.cpp")
 
@@ -629,7 +643,7 @@ class GameTableView(QTreeView):
         game_icon = model._get_game_icon(
             rom_name,
             game.get("parent_rom", "") if game.get("is_clone") else "",
-            bool(game.get("has_rom")),
+            is_playable(game),
             game.get("driver_status", "good"),
         )
         play_act = QAction(game_icon if game_icon else QIcon(), f"Play {rom_name}", menu)
@@ -640,15 +654,6 @@ class GameTableView(QTreeView):
         record_act = QAction("Record Input...", menu)
         record_act.triggered.connect(lambda: self.record_requested.emit(rom_name))
         menu.addAction(record_act)
-
-        # 3. Clean Up >
-        cleanup_menu = menu.addMenu("Clean Up")
-        clean_nvram = QAction("Clean NVRAM", menu)
-        clean_cfg = QAction("Clean Configuration", menu)
-        clean_sta = QAction("Clean Savestate", menu)
-        cleanup_menu.addAction(clean_nvram)
-        cleanup_menu.addAction(clean_cfg)
-        cleanup_menu.addAction(clean_sta)
 
         menu.addSeparator()
 
@@ -672,17 +677,6 @@ class GameTableView(QTreeView):
         fav_act = QAction(fav_label, menu)
         fav_act.triggered.connect(lambda: self.favorite_toggled.emit(rom_name, not is_fav))
         menu.addAction(fav_act)
-
-        menu.addSeparator()
-
-        # 6. Audit
-        audit_act = QAction("Audit", menu)
-        audit_act.triggered.connect(lambda: self.audit_requested.emit(rom_name))
-        menu.addAction(audit_act)
-
-        # 7. Memcard: [Empty slot] >
-        memcard_menu = menu.addMenu("Memcard: [Empty slot]")
-        memcard_menu.addAction(QAction("Insert Memory Card...", menu))
 
         menu.addSeparator()
 

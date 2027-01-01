@@ -1,0 +1,8 @@
+# Development and release tooling
+-r requirements.txt
+
+# Compiles the portable single-file .exe
+nuitka>=2.0.0
+
+# Static checks run by CI
+pyflakes>=3.0.0

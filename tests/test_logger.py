@@ -15,7 +15,7 @@ from utils.path_helper import PathHelper
 
 class LoggerTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.root = Path(self.temp.name)
         root_logger = logging.getLogger("mamexrd")
         self._old_handlers = list(root_logger.handlers)

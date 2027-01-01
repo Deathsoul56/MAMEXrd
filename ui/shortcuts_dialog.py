@@ -1,15 +1,15 @@
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QTableWidget,
-    QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget, QHeaderView,
+    QTableWidgetItem, QTabWidget, QVBoxLayout, QHeaderView,
 )
 
 from core.search_query import SYNTAX_HELP
 
 # (atajo, descripciÃ³n). Se verifica en las pruebas que cada atajo exista en la ventana principal.
 SHORTCUTS = (
-    ("F5", "Audit / scan the roms/ folder"),
-    ("F6", "Verify ROMs with MAME (-verifyroms)"),
+    ("F5", "Scan the roms/ folder"),
+        ("F6", "Verify ROMs with MAME (press again to cancel)"),
     ("Enter", "Play the selected game"),
     ("Double-click", "Play the game"),
     ("Ctrl+F", "Focus the search bar"),

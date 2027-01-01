@@ -37,6 +37,19 @@ class ConfigManager:
         except Exception as e:
             log.error(f"Error saving {self.ini_path}: {e}")
 
+    def _set(self, section: str, key: str, value: str):
+        """Escribe una clave sin pisar lo que otra instancia haya guardado mientras tanto.
+
+        Hay varias instancias vivas (ventana, diálogo de primer arranque, PathHelper); si
+        cada una guardara su copia antigua completa, borrarían las claves de las demás.
+        """
+        self.config = configparser.ConfigParser()
+        self.load_config()
+        if section not in self.config:
+            self.config[section] = {}
+        self.config[section][key] = value
+        self.save_config()
+
     def get_mame_path(self) -> Optional[Path]:
         """Obtiene la ruta guardada de mame.exe."""
         raw_path = self.config.get("General", "mame_binary", fallback="")
@@ -50,15 +63,12 @@ class ConfigManager:
 
     def set_mame_path(self, path: Path):
         """Guarda una ruta relativa si MAME está dentro de la carpeta portable."""
-        from utils.path_helper import PathHelper
-
         resolved = path.resolve()
         try:
             saved_path = resolved.relative_to(PathHelper.get_base_dir().resolve())
         except ValueError:
             saved_path = resolved
-        self.config["General"]["mame_binary"] = str(saved_path)
-        self.save_config()
+        self._set("General", "mame_binary", str(saved_path))
 
         # Las rutas derivadas del ejecutable anterior ya no son válidas.
         PathHelper.invalidate_cache()
@@ -69,8 +79,7 @@ class ConfigManager:
 
     def set_theme(self, theme_id: str):
         """Guarda el id del tema visual elegido."""
-        self.config["General"]["theme"] = theme_id
-        self.save_config()
+        self._set("General", "theme", theme_id)
 
     def get_window_geometry(self) -> Optional[bytes]:
         """Obtiene la geometría (posición/tamaño) guardada de la ventana principal."""
@@ -84,10 +93,7 @@ class ConfigManager:
 
     def set_window_geometry(self, data: bytes):
         """Guarda la geometría (posición/tamaño) de la ventana principal."""
-        if "Window" not in self.config:
-            self.config["Window"] = {}
-        self.config["Window"]["geometry"] = base64.b64encode(data).decode("ascii")
-        self.save_config()
+        self._set("Window", "geometry", base64.b64encode(data).decode("ascii"))
 
     def get_window_state(self) -> Optional[bytes]:
         """Obtiene el estado guardado de docks/toolbars de la ventana principal."""
@@ -101,10 +107,7 @@ class ConfigManager:
 
     def set_window_state(self, data: bytes):
         """Guarda el estado de docks/toolbars de la ventana principal."""
-        if "Window" not in self.config:
-            self.config["Window"] = {}
-        self.config["Window"]["state"] = base64.b64encode(data).decode("ascii")
-        self.save_config()
+        self._set("Window", "state", base64.b64encode(data).decode("ascii"))
 
     def get_last_category(self) -> Tuple[str, str]:
         """Obtiene la última categoría del Folder List seleccionada (para restaurarla al abrir)."""
@@ -114,11 +117,8 @@ class ConfigManager:
 
     def set_last_category(self, filter_type: str, filter_value: str):
         """Guarda la última categoría del Folder List seleccionada."""
-        if "State" not in self.config:
-            self.config["State"] = {}
-        self.config["State"]["last_category_type"] = filter_type
-        self.config["State"]["last_category_value"] = filter_value
-        self.save_config()
+        self._set("State", "last_category_type", filter_type)
+        self._set("State", "last_category_value", filter_value)
 
     def get_table_column_widths(self) -> List[int]:
         raw = self.config.get("Table", "column_widths", fallback="")
@@ -131,10 +131,7 @@ class ConfigManager:
             return []
 
     def set_table_column_widths(self, widths: List[int]):
-        if "Table" not in self.config:
-            self.config["Table"] = {}
-        self.config["Table"]["column_widths"] = ",".join(str(width) for width in widths)
-        self.save_config()
+        self._set("Table", "column_widths", ",".join(str(width) for width in widths))
 
     def get_hidden_columns(self) -> List[int]:
         raw = self.config.get("Table", "hidden_columns", fallback="")
@@ -144,38 +141,26 @@ class ConfigManager:
             return []
 
     def set_hidden_columns(self, columns: List[int]):
-        if "Table" not in self.config:
-            self.config["Table"] = {}
-        self.config["Table"]["hidden_columns"] = ",".join(str(c) for c in columns)
-        self.save_config()
+        self._set("Table", "hidden_columns", ",".join(str(c) for c in columns))
 
     def get_hide_clones(self) -> bool:
         return self.config.getboolean("Table", "hide_clones", fallback=False)
 
     def set_hide_clones(self, hide: bool):
-        if "Table" not in self.config:
-            self.config["Table"] = {}
-        self.config["Table"]["hide_clones"] = "true" if hide else "false"
-        self.save_config()
+        self._set("Table", "hide_clones", "true" if hide else "false")
 
     def get_grid_view(self) -> bool:
         return self.config.getboolean("Table", "grid_view", fallback=False)
 
     def set_grid_view(self, enabled: bool):
-        if "Table" not in self.config:
-            self.config["Table"] = {}
-        self.config["Table"]["grid_view"] = "true" if enabled else "false"
-        self.save_config()
+        self._set("Table", "grid_view", "true" if enabled else "false")
 
     def get_expanded_roms(self) -> List[str]:
         raw = self.config.get("Table", "expanded_roms", fallback="")
         return [name.strip() for name in raw.split(",") if name.strip()]
 
     def set_expanded_roms(self, rom_names: List[str]):
-        if "Table" not in self.config:
-            self.config["Table"] = {}
-        self.config["Table"]["expanded_roms"] = ",".join(rom_names)
-        self.save_config()
+        self._set("Table", "expanded_roms", ",".join(rom_names))
 
     def get_last_media_tab(self) -> int:
         """Obtiene el índice de la última pestaña activa del panel Title/Media."""
@@ -183,7 +168,4 @@ class ConfigManager:
 
     def set_last_media_tab(self, index: int):
         """Guarda el índice de la pestaña activa del panel Title/Media."""
-        if "State" not in self.config:
-            self.config["State"] = {}
-        self.config["State"]["last_media_tab"] = str(index)
-        self.save_config()
+        self._set("State", "last_media_tab", str(index))

@@ -1,4 +1,3 @@
-from collections import OrderedDict
 from typing import Any, Dict, List, Optional
 
 from PyQt6.QtCore import QAbstractListModel, QModelIndex, QSize, Qt, QThreadPool, pyqtSignal
@@ -6,6 +5,8 @@ from PyQt6.QtGui import QAction, QColor, QIcon, QImage, QPainter, QPixmap
 from PyQt6.QtWidgets import QListView, QMenu
 
 from core.image_loader import MediaImageTask
+from utils.game_state import is_playable
+from utils.lru_cache import LRUCache
 from utils.path_helper import PathHelper
 
 THUMB_SIZE = QSize(176, 132)
@@ -18,7 +19,7 @@ class GameGridModel(QAbstractListModel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._games: List[Dict[str, Any]] = []
-        self._thumbs: "OrderedDict[str, QPixmap]" = OrderedDict()
+        self._thumbs: LRUCache[str, QPixmap] = LRUCache(CACHE_LIMIT)
         self._missing: set[str] = set()
         self._pending: set[str] = set()
         self._generation = 0
@@ -68,7 +69,7 @@ class GameGridModel(QAbstractListModel):
             return f"{game.get('title', '')}\n{game.get('rom_name', '')} · {game.get('year', '')} · {game.get('manufacturer', '')}"
         if role == Qt.ItemDataRole.DecorationRole:
             return QIcon(self._thumbnail_for(game.get("rom_name", "")))
-        if role == Qt.ItemDataRole.ForegroundRole and not game.get("has_rom"):
+        if role == Qt.ItemDataRole.ForegroundRole and not is_playable(game):
             return QColor(150, 150, 150)
         if role == Qt.ItemDataRole.UserRole:
             return game.get("rom_name", "")
@@ -77,7 +78,6 @@ class GameGridModel(QAbstractListModel):
     def _thumbnail_for(self, rom_name: str) -> QPixmap:
         cached = self._thumbs.get(rom_name)
         if cached is not None:
-            self._thumbs.move_to_end(rom_name)
             return cached
         if rom_name and rom_name not in self._missing and rom_name not in self._pending:
             self._pending.add(rom_name)
@@ -97,9 +97,7 @@ class GameGridModel(QAbstractListModel):
         if image is None or image.isNull():
             self._missing.add(rom_name)
             return
-        self._thumbs[rom_name] = QPixmap.fromImage(image)
-        while len(self._thumbs) > CACHE_LIMIT:
-            self._thumbs.popitem(last=False)
+        self._thumbs.put(rom_name, QPixmap.fromImage(image))
         for row, game in enumerate(self._games):
             if game.get("rom_name") == rom_name:
                 index = self.index(row)

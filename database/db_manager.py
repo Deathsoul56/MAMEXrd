@@ -1,11 +1,14 @@
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator, List, Dict, Any, Optional, Set
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Set
 from core.favorites_file import FAVORITES_FILE_HASH_KEY, write_favorites_file
 from utils.path_helper import PathHelper
 from utils.logger import get_logger
 log = get_logger(__name__)
+
+# Condición SQL: el zip del juego padre (parent_rom) existe en roms/.
+PARENT_PRESENT_SQL = "parent_rom IN (SELECT rom_name FROM games WHERE has_rom = 1)"
 
 class DatabaseManager:
     """
@@ -133,6 +136,7 @@ class DatabaseManager:
             "last_played": "DATETIME",
             "play_time_seconds": "INTEGER DEFAULT 0",
             "verify_status": "TEXT",
+            "rom_via_parent": "BOOLEAN DEFAULT 0",
         }
 
         existing_columns = {row["name"] for row in conn.execute("PRAGMA table_info(games)")}
@@ -262,14 +266,42 @@ class DatabaseManager:
             return dict(row) if row else None
 
     def set_verify_results(self, results: Dict[str, str]):
-        """Guarda por lotes el resultado de `mame -verifyroms` (good/bestavailable/bad)."""
+        """Guarda por lotes el resultado de `mame -verifyroms` (good/bestavailable/bad).
+
+        Un clon sin archivo propio cuyo padre sí existe es jugable solo si MAME lo da por
+        good/bestavailable; el escaneo (F5) no lo adivina.
+        """
         if not results:
             return
         with self.connection() as conn:
             conn.executemany(
-                "UPDATE games SET verify_status = ? WHERE rom_name = ?",
-                ((status, rom) for rom, status in results.items()),
+                "UPDATE games SET verify_status = ?, "
+                "rom_via_parent = CASE WHEN has_rom = 0 "
+                f"THEN (? AND is_clone = 1 AND {PARENT_PRESENT_SQL}) ELSE rom_via_parent END "
+                "WHERE rom_name = ?",
+                ((status, 0 if status == "bad" else 1, rom) for rom, status in results.items()),
             )
+
+    def get_verify_candidates(self) -> List[str]:
+        """Juegos que MAME podría ejecutar: con archivo propio o clones cuyo padre existe."""
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT rom_name FROM games WHERE has_rom = 1 "
+                f"OR (is_clone = 1 AND {PARENT_PRESENT_SQL}) ORDER BY rom_name"
+            ).fetchall()
+        return [row["rom_name"] for row in rows]
+
+    def clear_verify_results(self, rom_names: Iterable[str]) -> None:
+        """Borra el veredicto de los juegos que MAME ya no lista (y su marca de ROM del padre)."""
+        with self.connection() as conn:
+            conn.executemany(
+                "UPDATE games SET verify_status = NULL, rom_via_parent = 0 WHERE rom_name = ?",
+                ((name,) for name in rom_names),
+            )
+
+    def has_games(self) -> bool:
+        with self.connection() as conn:
+            return conn.execute("SELECT 1 FROM games LIMIT 1").fetchone() is not None
 
     def get_all_games(self, filter_roms_exist: bool = False, favorite_only: bool = False) -> List[Dict[str, Any]]:
         """Obtiene la lista de juegos filtrada."""
@@ -284,8 +316,11 @@ class DatabaseManager:
         query += " ORDER BY title ASC"
 
         with self.connection() as conn:
+            # Tuplas + zip es bastante más rápido que dict(sqlite3.Row) con 43.000 filas.
+            conn.row_factory = None
             cursor = conn.execute(query, params)
-            return [dict(row) for row in cursor.fetchall()]
+            columns = [column[0] for column in cursor.description]
+            return [dict(zip(columns, row)) for row in cursor.fetchall()]
 
     def get_manufacturers(self) -> List[str]:
         """Obtiene la lista de fabricantes únicos con más de 1 juego."""

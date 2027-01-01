@@ -1,3 +1,5 @@
+import gc
+from PyQt6.QtCore import QThreadPool
 import os
 import sys
 import tempfile
@@ -19,6 +21,12 @@ from utils.config_manager import ConfigManager
 from utils.path_helper import PathHelper
 
 
+def _loaded(window):
+    """La carga del catálogo es asíncrona: espera a que la tabla tenga los juegos."""
+    assert window.wait_for_games(), "the game list did not load in time"
+    return window
+
+
 class ExpandTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -26,7 +34,7 @@ class ExpandTests(unittest.TestCase):
         apply_theme(cls.app, DEFAULT_THEME_ID)
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True, dir=TEMP_ROOT)
         self.root = Path(self.temp.name)
         self.db = DatabaseManager(self.root / "cache.db")
         with self.db.connection() as conn:
@@ -42,6 +50,8 @@ class ExpandTests(unittest.TestCase):
                 )
 
     def tearDown(self):
+        QThreadPool.globalInstance().waitForDone(5000)
+        gc.collect()  # ventanas en ciclos: que se destruyan aquí y no en mitad de otro test
         self.temp.cleanup()
 
     def _window(self):
@@ -49,7 +59,7 @@ class ExpandTests(unittest.TestCase):
              patch.object(PathHelper, "get_dir", side_effect=lambda n: self.root / n), \
              patch("ui.main_window.DatabaseManager", return_value=self.db), \
              patch.object(MainWindow, "_check_first_boot", lambda self: None):
-            return MainWindow()
+            return _loaded(MainWindow())
 
     def _is_expanded(self, window, rom):
         view, model = window.table_view, window.table_model

@@ -1,3 +1,5 @@
+import gc
+from PyQt6.QtCore import QThreadPool
 import os
 import sqlite3
 import sys
@@ -5,7 +7,6 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -26,6 +27,12 @@ from ui.main_window import MainWindow
 from utils.path_helper import PathHelper
 
 
+def _loaded(window):
+    """La carga del catálogo es asíncrona: espera a que la tabla tenga los juegos."""
+    assert window.wait_for_games(), "the game list did not load in time"
+    return window
+
+
 class Phase2Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -33,12 +40,14 @@ class Phase2Tests(unittest.TestCase):
 
     def setUp(self):
         PathHelper.invalidate_cache()
-        self.temp = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True, dir=TEMP_ROOT)
         self.root = Path(self.temp.name)
         self.db = DatabaseManager(self.root / "cache.db")
 
     def tearDown(self):
         PathHelper.invalidate_cache()
+        QThreadPool.globalInstance().waitForDone(5000)
+        gc.collect()  # ventanas en ciclos: que se destruyan aquí y no en mitad de otro test
         self.temp.cleanup()
 
     def wait_until(self, predicate, timeout=5):
@@ -167,7 +176,7 @@ class Phase2Tests(unittest.TestCase):
              patch.object(PathHelper, "get_dir", side_effect=lambda name: self.root / name), \
              patch("ui.main_window.DatabaseManager", return_value=self.db), \
              patch.object(MainWindow, "_check_first_boot", lambda self: None):
-            window = MainWindow()
+            window = _loaded(MainWindow())
             window.show()
             window.table_view.setCurrentIndex(window.table_model.index(0, 0))
             self.wait_until(lambda: window.media_dock.title_label.source_image is not None)
@@ -177,15 +186,15 @@ class Phase2Tests(unittest.TestCase):
 
     def test_media_cache_bounds_entries_and_bytes(self):
         dock = MediaDockWidget()
-        dock.CACHE_MAX_ITEMS = 3
+        dock._cache.max_items = 3
         for index in range(6):
-            dock._store_cache(("missing", str(index), 10, 10), None)
+            dock._cache.put(("missing", str(index), 10, 10), None)
         self.assertEqual(len(dock._cache), 3)
 
-        dock.CACHE_LIMIT_BYTES = 100
+        dock._cache.max_bytes = 100
         image = QImage(20, 20, QImage.Format.Format_RGBA8888)
         large_key = ("large", "game", 20, 20)
-        dock._store_cache(large_key, image)
+        self.assertFalse(dock._cache.put(large_key, image))
         self.assertNotIn(large_key, dock._cache)
         self.assertEqual(len(dock._cache), 3)
         dock.close()

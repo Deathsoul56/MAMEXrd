@@ -23,7 +23,7 @@ class ComboTests(unittest.TestCase):
         apply_theme(cls.app, DEFAULT_THEME_ID)
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.root = Path(self.temp.name)
         (self.root / "mame.ini").write_text("video  d3d\nsamplerate  32000\n", encoding="utf-8")
 

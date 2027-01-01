@@ -1,3 +1,5 @@
+import gc
+from PyQt6.QtCore import QThreadPool
 import os
 import sys
 import tempfile
@@ -24,13 +26,19 @@ from utils.config_manager import ConfigManager
 from utils.path_helper import PathHelper
 
 
+def _loaded(window):
+    """La carga del catálogo es asíncrona: espera a que la tabla tenga los juegos."""
+    assert window.wait_for_games(), "the game list did not load in time"
+    return window
+
+
 class FavoritesSyncTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True, dir=TEMP_ROOT)
         self.root = Path(self.temp.name)
         self.db = DatabaseManager(self.root / "cache.db")
         self.path = self.root / "folders" / "Favorites.ini"
@@ -42,6 +50,8 @@ class FavoritesSyncTests(unittest.TestCase):
             )
 
     def tearDown(self):
+        QThreadPool.globalInstance().waitForDone(5000)
+        gc.collect()  # ventanas en ciclos: que se destruyan aquí y no en mitad de otro test
         self.temp.cleanup()
 
     def seed_app_favorite(self, rom="pacman"):
@@ -165,7 +175,7 @@ class FavoritesSyncTests(unittest.TestCase):
              patch("ui.main_window.DatabaseManager", return_value=self.db), \
              patch.object(MainWindow, "_check_first_boot", lambda self: None), \
              patch.object(MainWindow, "_resolve_favorites_conflict", return_value="file") as resolve_mock:
-            window = MainWindow()
+            window = _loaded(MainWindow())
             resolve_mock.assert_called_once()
             self.assertEqual(self.db.get_favorite_roms(), {"sf2"})
             window.folder_dock.select_category("favorite", "1")

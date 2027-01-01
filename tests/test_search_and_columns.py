@@ -1,3 +1,5 @@
+import gc
+from PyQt6.QtCore import QThreadPool
 import os
 import sys
 import tempfile
@@ -9,7 +11,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 TEMP_ROOT = None  # carpeta temporal del sistema
 
-from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
 from database.db_manager import DatabaseManager
@@ -19,6 +20,12 @@ from utils.config_manager import ConfigManager
 from utils.path_helper import PathHelper
 
 
+def _loaded(window):
+    """La carga del catálogo es asíncrona: espera a que la tabla tenga los juegos."""
+    assert window.wait_for_games(), "the game list did not load in time"
+    return window
+
+
 class SearchColumnTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -26,7 +33,7 @@ class SearchColumnTests(unittest.TestCase):
         apply_theme(cls.app, DEFAULT_THEME_ID)
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True, dir=TEMP_ROOT)
         self.root = Path(self.temp.name)
         self.db = DatabaseManager(self.root / "cache.db")
         with self.db.connection() as conn:
@@ -38,6 +45,8 @@ class SearchColumnTests(unittest.TestCase):
                          "VALUES ('old', 'Old', 'Desconocido', 'Desconocido', 'd')")
 
     def tearDown(self):
+        QThreadPool.globalInstance().waitForDone(5000)
+        gc.collect()  # ventanas en ciclos: que se destruyan aquí y no en mitad de otro test
         self.temp.cleanup()
 
     def _window(self):
@@ -45,7 +54,7 @@ class SearchColumnTests(unittest.TestCase):
              patch.object(PathHelper, "get_dir", side_effect=lambda n: self.root / n), \
              patch("ui.main_window.DatabaseManager", return_value=self.db), \
              patch.object(MainWindow, "_check_first_boot", lambda self: None):
-            return MainWindow()
+            return _loaded(MainWindow())
 
     def test_clear_button(self):
         w = self._window()
@@ -72,18 +81,18 @@ class SearchColumnTests(unittest.TestCase):
         self.assertFalse(view.isColumnHidden(0))
         view.set_column_hidden(4, True)
         view.set_column_hidden(7, True)
-        self.assertEqual(view.hidden_columns, [4, 7, 8, 9, 10])
+        self.assertEqual(view.hidden_columns, [4, 7, 9, 10, 11])
         w.close()
 
         with patch.object(PathHelper, "get_base_dir", return_value=self.root):
             cfg = ConfigManager()
-            self.assertEqual(cfg.get_hidden_columns(), [4, 7, 8, 9, 10])
-            self.assertEqual(len(cfg.get_table_column_widths()), 11)
+            self.assertEqual(cfg.get_hidden_columns(), [4, 7, 9, 10, 11])
+            self.assertEqual(len(cfg.get_table_column_widths()), 12)
             self.assertTrue(all(width >= 45 for width in cfg.get_table_column_widths()))
 
         w2 = self._window()
         w2.show()
-        self.assertEqual(w2.table_view.hidden_columns, [4, 7, 8, 9, 10])
+        self.assertEqual(w2.table_view.hidden_columns, [4, 7, 9, 10, 11])
         self.assertEqual(w2.table_view.columnWidth(3), 222)
         w2.table_view.set_column_hidden(4, False)
         self.assertFalse(w2.table_view.isColumnHidden(4))
@@ -99,7 +108,7 @@ class SearchColumnTests(unittest.TestCase):
             w.table_view._show_header_menu(w.table_view.header().rect().center())
         self.assertNotIn("Description", captured["labels"])
         self.assertEqual(captured["labels"][0], "Name")
-        self.assertEqual(len(captured["labels"]), 9)
+        self.assertEqual(len(captured["labels"]), 10)
         self.assertNotIn("Plays", captured["labels"])
         w.close()
 

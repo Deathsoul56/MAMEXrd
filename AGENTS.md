@@ -30,27 +30,42 @@ Bienvenido a **MAMEXrd**. Este proyecto es un *frontend* moderno, nativo, ligero
 
 ```text
 MAMEXrd/
-├── main.py                    # Punto de entrada principal
-├── requirements.txt           # Dependencias de Python
+├── main.py                    # Punto de entrada (tema, logging, diálogo de fallos)
+├── requirements.txt           # Dependencias de ejecución (PyQt6)
+├── requirements-dev.txt       # Herramientas de desarrollo: Nuitka y pyflakes
 ├── AGENTS.md                  # Reglas e instrucciones para Agentes AI
-├── docs/                      # Arquitectura y documentación técnica
-├── core/                      # Lógica de negocio y backend
-│   ├── __init__.py
-│   ├── mame_runner.py         # Manejador de QProcess para mame.exe
-│   ├── rom_scanner.py         # Escaneo y verificación de ROMs en segundo plano
-│   └── dat_parser.py          # Parser de history.dat y mameinfo.dat
-├── database/                  # Persistencia SQLite
-│   ├── __init__.py
-│   └── db_manager.py          # Gestor de base de datos mame_cache.db
-├── ui/                        # Componentes de la interfaz PyQt6
-│   ├── __init__.py
-│   ├── main_window.py         # Ventana principal
-│   ├── game_table.py          # Tabla virtualizada de juegos
-│   ├── media_panel.py         # Panel de vista previa (Snap, Marquee, Title)
-│   └── styles.py              # Hoja de estilos (Dark Mode Moderno)
-└── utils/                     # Utilidades generales
-    ├── __init__.py
-    └── path_helper.py         # Resolución de rutas relativas de MAME
+├── README.md / CHANGES.md     # Documentación de usuario (inglés) y registro de cambios (español)
+├── core/                      # Lógica de negocio y backend, sin widgets
+│   ├── mame_runner.py         # QProcess de mame.exe (una sola instancia a la vez)
+│   ├── rom_scanner.py         # Escaneo de roms/ en segundo plano
+│   ├── rom_verifier.py        # mame -verifyroms por lotes sobre los juegos candidatos (lo lanza F6), cancelable
+│   ├── romset_importer.py     # Importación del catálogo (-listxml) a SQLite
+│   ├── search_query.py        # Parser de búsqueda avanzada (campo:valor) y sugerencias
+│   ├── screen_info.py         # Resolución de pantalla de una ROM, en segundo plano
+│   ├── game_loader.py         # Carga del catálogo completo en segundo plano (QRunnable)
+│   ├── library.py             # Categorías del Folder List: definición única y filtrado (sin Qt)
+│   ├── dat_parser.py          # history.dat / mameinfo.dat
+│   ├── image_loader.py        # Carga y escalado de imágenes fuera del hilo gráfico
+│   ├── favorites_file.py      # Lectura/escritura de folders/Favorites.ini
+│   ├── favorites_sync.py      # Sincronización BD <-> Favorites.ini
+│   └── ini_base.py, mame_ini_manager.py, game_ini_manager.py  # mame.ini e ini/<rom>.ini
+├── database/
+│   └── db_manager.py          # mame_cache.db (SQLite)
+├── ui/                        # Componentes PyQt6
+│   ├── main_window.py         # Ventana principal y coordinación
+│   ├── library_actions.py     # Mixin de MainWindow: escaneo (F5), verificación (F6) e importación del catálogo
+│   ├── game_table.py          # Tabla virtualizada (modelo + vista)
+│   ├── game_grid.py           # Vista de cuadrícula con miniaturas
+│   ├── folder_dock.py         # Árbol de carpetas/categorías
+│   ├── media_dock.py          # Snap, Title, Marquee, History
+│   ├── search_bar.py          # Barra de búsqueda con menú de filtros
+│   ├── settings_dialog.py, game_settings_dialog.py  # Opciones de MAME y por juego
+│   ├── shortcuts_dialog.py, about_dialog.py, crash_dialog.py, ...  # Diálogos
+│   └── styles.py              # Temas
+├── utils/                     # path_helper, config_manager, logger, version, game_regions, game_state, lru_cache, i18n
+├── scripts/                   # bump_version.py y package_release.py
+├── tests/                     # Suite unittest (Qt offscreen)
+└── .github/workflows/         # tests.yml (pyflakes + tests) y release.yml
 ```
 
 ---
@@ -60,7 +75,7 @@ MAMEXrd/
 * **Python 3.10+**: Usar `type hints` explícitos en funciones y métodos.
 * **Separación de Capas**: La interfaz de usuario (`ui/`) no debe ejecutar consultas SQL directas ni invocar subprocessos; debe comunicarse a través del controlador/gestor (`core/` y `database/`).
 * **Manejo de Excepciones**: Capturar errores con try-except explícitos y loguear mensajes comprensibles sin crash de la app.
-* **Pruebas**: viven en `tests/` (`unittest`, Qt en modo `offscreen`). Ejecutarlas antes de cada commit con `python -m unittest discover -s tests`. Toda función nueva debe añadir su prueba.
+* **Pruebas**: viven en `tests/` (`unittest`, Qt en modo `offscreen`). Ejecutarlas antes de cada commit con `python -m unittest discover -s tests` y `python -m pyflakes core ui utils database main.py scripts tests` (CI hace ambas). Toda función nueva debe añadir su prueba.
 
 ## 4. Control de Versiones (Git)
 

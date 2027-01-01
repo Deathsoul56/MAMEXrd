@@ -4,9 +4,10 @@ from typing import Set
 from PyQt6.QtCore import QThread, pyqtSignal
 from utils.path_helper import PathHelper
 from utils.logger import get_logger
-from database.db_manager import DatabaseManager
+from database.db_manager import DatabaseManager, PARENT_PRESENT_SQL
 
 log = get_logger(__name__)
+
 
 
 class ROMScannerThread(QThread):
@@ -71,11 +72,22 @@ class ROMScannerThread(QThread):
 
     def _update_database(self, existing_roms: Set[str]) -> None:
         with self.db_manager.connection() as conn:
-            conn.execute("UPDATE games SET has_rom = 0")
+            conn.execute("UPDATE games SET has_rom = 0, rom_via_parent = 0")
             conn.executemany(
                 "UPDATE games SET has_rom = 1 WHERE rom_name = ?",
                 ((rom,) for rom in sorted(existing_roms)),
             )
-            # Sin archivo no hay resultado de verificación que conservar.
-            conn.execute("UPDATE games SET verify_status = NULL WHERE has_rom = 0")
+            # El escaneo solo ve archivos. Que un clon sin zip propio corra con el de su padre
+            # lo decide MAME (`-verifyroms`, que lanza la ventana tras el escaneo): aquí solo se
+            # conserva el veredicto anterior hasta que termine la nueva verificación.
+            conn.execute(
+                "UPDATE games SET rom_via_parent = 1 "
+                "WHERE has_rom = 0 AND is_clone = 1 AND verify_status IN ('good', 'bestavailable') "
+                f"AND {PARENT_PRESENT_SQL}"
+            )
+            # Sin archivo propio ni del padre no hay resultado de verificación que conservar.
+            conn.execute(
+                "UPDATE games SET verify_status = NULL "
+                f"WHERE has_rom = 0 AND NOT (is_clone = 1 AND {PARENT_PRESENT_SQL})"
+            )
             conn.commit()

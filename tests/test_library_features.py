@@ -1,3 +1,4 @@
+import gc
 import os
 import sys
 import tempfile
@@ -8,7 +9,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QThreadPool
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -21,6 +22,12 @@ from ui.shortcuts_dialog import SHORTCUTS
 from ui.styles import apply_theme, DEFAULT_THEME_ID
 from utils.config_manager import ConfigManager
 from utils.path_helper import PathHelper
+
+
+def _loaded(window):
+    """La carga del catálogo es asíncrona: espera a que la tabla tenga los juegos."""
+    assert window.wait_for_games(), "the game list did not load in time"
+    return window
 
 
 def insert(db, rom, title, parent=None, has_rom=1, **extra):
@@ -53,8 +60,15 @@ class ModelFeatureTests(unittest.TestCase):
             {"rom_name": "d", "title": "D", "has_rom": 1, "verify_status": "bad"},
             {"rom_name": "e", "title": "E", "has_rom": 0, "verify_status": "good"},
         ])
-        shown = {model.data(model.index(r, 1)): model.data(model.index(r, 6)) for r in range(5)}
-        self.assertEqual(shown, {"a": "Yes", "b": "Good", "c": "Best available", "d": "Bad", "e": "No"})
+        rows = {model.data(model.index(r, 1)): r for r in range(5)}
+        rom = {name: model.data(model.index(r, 6)) for name, r in rows.items()}
+        verified = {name: model.data(model.index(r, 7)) for name, r in rows.items()}
+        self.assertEqual(rom, {"a": "Yes", "b": "Yes", "c": "Yes", "d": "Yes", "e": "No"})
+        self.assertEqual(verified, {"a": "", "b": "Good", "c": "Best available", "d": "Bad", "e": "Good"})
+        self.assertEqual(model.COLUMNS[6:8], ["ROM", "Verified"])
+        model.sort(7, Qt.SortOrder.DescendingOrder)
+        self.assertEqual([model.data(model.index(r, 7)) for r in range(5)],
+                         ["Good", "Good", "Best available", "Bad", ""])
 
     def test_stats_columns_and_sorting(self):
         model = GameTableModel([
@@ -62,17 +76,17 @@ class ModelFeatureTests(unittest.TestCase):
             {"rom_name": "b", "title": "B", "play_count": 7, "play_time_seconds": 4000, "last_played": "2026-03-01 08:30:00"},
             {"rom_name": "c", "title": "C"},
         ])
-        self.assertEqual(model.COLUMNS[8:], ["Plays", "Last Played", "Play Time"])
-        model.sort(8, Qt.SortOrder.DescendingOrder)
-        self.assertEqual([model.data(model.index(r, 1)) for r in range(3)], ["b", "a", "c"])
+        self.assertEqual(model.COLUMNS[9:], ["Plays", "Last Played", "Play Time"])
         model.sort(9, Qt.SortOrder.DescendingOrder)
         self.assertEqual([model.data(model.index(r, 1)) for r in range(3)], ["b", "a", "c"])
-        model.sort(10, Qt.SortOrder.AscendingOrder)
+        model.sort(10, Qt.SortOrder.DescendingOrder)
+        self.assertEqual([model.data(model.index(r, 1)) for r in range(3)], ["b", "a", "c"])
+        model.sort(11, Qt.SortOrder.AscendingOrder)
         self.assertEqual(model.data(model.index(0, 1)), "c")
         row_b = [r for r in range(3) if model.data(model.index(r, 1)) == "b"][0]
-        self.assertEqual(model.data(model.index(row_b, 8)), "7")
-        self.assertEqual(model.data(model.index(row_b, 10)), "1h 06m")
-        self.assertRegex(model.data(model.index(row_b, 9)), r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+        self.assertEqual(model.data(model.index(row_b, 9)), "7")
+        self.assertEqual(model.data(model.index(row_b, 11)), "1h 06m")
+        self.assertRegex(model.data(model.index(row_b, 10)), r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
 
     def test_hide_clones_keeps_orphans(self):
         games = [
@@ -100,7 +114,7 @@ class WindowFeatureTests(unittest.TestCase):
         apply_theme(cls.app, DEFAULT_THEME_ID)
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.root = Path(self.temp.name)
         self.db = DatabaseManager(self.root / "cache.db")
         insert(self.db, "alpha", "Alpha", play_count=3, last_played="2026-05-01 10:00:00", play_time_seconds=120)
@@ -118,6 +132,11 @@ class WindowFeatureTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def tearDown(self):
+        # Los hilos de fondo (miniaturas, índice de .dat) pueden seguir usando la base de datos.
+        QThreadPool.globalInstance().waitForDone(5000)
+        QTest.qWait(50)
+        QThreadPool.globalInstance().waitForDone(5000)
+        gc.collect()  # ventanas en ciclos: que se destruyan aquí y no en mitad de otro test
         self.temp.cleanup()
 
     def _titles(self, window):
@@ -127,7 +146,7 @@ class WindowFeatureTests(unittest.TestCase):
         window = self._window()
         window._on_category_filtered("usage", "recent")
         self.assertEqual(self._titles(window), ["Alpha", "Beta"])  # más reciente primero
-        self.assertFalse(window.table_view.isColumnHidden(9))
+        self.assertFalse(window.table_view.isColumnHidden(10))
         window._on_category_filtered("usage", "most_played")
         self.assertEqual(self._titles(window), ["Beta", "Alpha"])
         window._on_category_filtered("usage", "never_played")
@@ -147,13 +166,13 @@ class WindowFeatureTests(unittest.TestCase):
 
     def test_plays_column_and_most_played_folder_are_disabled(self):
         window = self._window()
-        self.assertEqual(window.table_model.COLUMNS[8], "Plays")  # el código sigue ahí
-        self.assertTrue(window.table_view.isColumnHidden(8))
-        window.table_view.set_column_hidden(8, False)
-        self.assertTrue(window.table_view.isColumnHidden(8))
+        self.assertEqual(window.table_model.COLUMNS[9], "Plays")  # el código sigue ahí
+        self.assertTrue(window.table_view.isColumnHidden(9))
+        window.table_view.set_column_hidden(9, False)
+        self.assertTrue(window.table_view.isColumnHidden(9))
         window._on_category_filtered("usage", "most_played")  # la lógica se conserva
         self.assertEqual(self._titles(window), ["Beta", "Alpha"])
-        self.assertTrue(window.table_view.isColumnHidden(8))
+        self.assertTrue(window.table_view.isColumnHidden(9))
         categories = []
         tree = window.folder_dock.tree
         for i in range(tree.topLevelItemCount()):
@@ -285,7 +304,7 @@ class WindowFeatureTests(unittest.TestCase):
         window.close()
 
     def _window(self):
-        return MainWindow()
+        return _loaded(MainWindow())
 
 
 if __name__ == "__main__":

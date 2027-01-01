@@ -26,9 +26,6 @@ class ThemeColors:
     accent_lighter: str
     accent_dark: str
 
-    @property
-    def is_dark(self) -> bool:
-        return QColor(self.text_bright).lightness() > QColor(self.bg_window).lightness()
 
 
 _DARK_TEXT = ("#e2e2e2", "#f5f5f5", "#9a9dab", "#555555")

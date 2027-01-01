@@ -23,6 +23,12 @@ from utils.path_helper import PathHelper
 from utils.version import MAMEXRD_VERSION
 
 
+def _loaded(window):
+    """La carga del catálogo es asíncrona: espera a que la tabla tenga los juegos."""
+    assert window.wait_for_games(), "the game list did not load in time"
+    return window
+
+
 class VersionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -59,7 +65,7 @@ class VersionTests(unittest.TestCase):
                  patch.object(MainWindow, "_catalog_needs_import", lambda self=None: False), \
                  patch.object(MainWindow, "_check_first_boot", lambda self: None), \
                  patch.object(MainWindow, "MAME_VERSION_ARGS", ("-c", "print('0.289 (mame0289)')")):
-                w = MainWindow()
+                w = _loaded(MainWindow())
                 self.assertEqual(w.windowTitle(), f"MAMEXrd {MAMEXRD_VERSION}")
                 for _ in range(60):
                     QTest.qWait(100)

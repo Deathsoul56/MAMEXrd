@@ -17,7 +17,7 @@ from ui.folder_dock import FolderListDock
 
 class YearFilterTests(unittest.TestCase):
     def test_all_years_listed(self):
-        app = QApplication.instance() or QApplication([])
+        self._app = QApplication.instance() or QApplication([])
         tmp = Path(tempfile.mkdtemp(dir=TEMP_ROOT))
         try:
             db = DatabaseManager(tmp / "c.db")

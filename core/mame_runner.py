@@ -1,10 +1,11 @@
 from PyQt6.QtCore import QObject, QProcess, pyqtSignal
-from pathlib import Path
 from typing import List, Optional
 from utils.path_helper import PathHelper
 from utils.logger import get_logger
 
 log = get_logger(__name__)
+
+
 class MAMERunner(QObject):
     """
     Gestor de ejecución asíncrona de mame.exe mediante QProcess.
@@ -25,11 +26,17 @@ class MAMERunner(QObject):
         self.process.finished.connect(self._on_finished)
         self.process.errorOccurred.connect(self._on_error)
 
+    def is_running(self) -> bool:
+        return self.process.state() != QProcess.ProcessState.NotRunning
+
     def launch_game(self, rom_name: str, extra_args: Optional[List[str]] = None) -> bool:
         """Inicia un juego invocando mame.exe desde el directorio del ejecutable."""
+        if self.is_running():
+            self.error.emit("MAME is already running. Close it before launching another game.")
+            return False
         mame_exe = PathHelper.get_mame_executable()
         if not mame_exe or not mame_exe.exists():
-            self.error.emit(f"The mame.exe executable was not found.")
+            self.error.emit("The mame.exe executable was not found.")
             return False
 
         self.last_rom = rom_name
@@ -51,7 +58,7 @@ class MAMERunner(QObject):
     def _on_started(self):
         self.started.emit()
 
-    def _on_finished(self, exit_code: int, exit_status: QProcess.ExitStatus):
+    def _on_finished(self, exit_code: int, _exit_status: QProcess.ExitStatus):
         if exit_code != 0:
             stderr_bytes = self.process.readAllStandardError().data()
             stdout_bytes = self.process.readAllStandardOutput().data()

@@ -1,4 +1,6 @@
 from math import gcd
+from typing import Optional
+
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
@@ -8,7 +10,7 @@ from PyQt6.QtWidgets import (
 )
 from core.mame_ini_manager import MAMEIniManager
 from core.game_ini_manager import GameIniManager
-from core.mame_parser import get_screen_display_info
+from core.screen_info import ScreenInfoThread
 from utils.i18n import tr
 
 
@@ -89,7 +91,7 @@ class GameSettingsDialog(QDialog):
         self._rows[key] = (kind, chk, field)
         return field
 
-    def _override_radio_row(self, key: str, label: str, form: QFormLayout, options):
+    def _override_radio_row(self, key: str, label: str, form: QFormLayout, options, row: int = -1):
         """
         Fila de opción única (radio buttons), como el listado exclusivo
         "Screen 0 Standard / Pixel Aspect / Cocktail" del menú nativo de MAME:
@@ -121,17 +123,19 @@ class GameSettingsDialog(QDialog):
         container.setEnabled(has_override)
         chk.toggled.connect(container.setEnabled)
 
-        form.addRow(chk, container)
+        if row < 0:
+            form.addRow(chk, container)
+        else:
+            form.insertRow(row, chk, container)
         self._rows[key] = ("radio", chk, container)
         return container
 
-    def _screen0_view_options(self):
+    def _screen0_view_options(self, info: Optional[dict]):
         """
         Nombres EXACTOS de vista que usa MAME internamente (los mismos que graba
         en cfg/<rom>.cfg, ej. "Screen 0 Pixel Aspect (12:7)"), calculados a partir
         de la resolución real de la ROM para que coincidan con el menú nativo.
         """
-        info = get_screen_display_info(self.rom_name)
         if info and info["width"] and info["height"]:
             w, h = info["width"], info["height"]
             divisor = gcd(w, h) or 1
@@ -151,12 +155,28 @@ class GameSettingsDialog(QDialog):
         # Replica el menú nativo "Video Options: Screen #0" (mismos campos, mismo orden).
         w = QWidget()
         form = QFormLayout(w)
-        self._override_radio_row("view0", tr("game_opt.view0"), form, options=self._screen0_view_options())
+        self._video_form = form
+        # La fila de vista depende de la resolución de la ROM, que se consulta a MAME en
+        # segundo plano; hasta entonces se muestra un aviso y no se guarda nada de ella.
+        self._view0_placeholder = QLabel(tr("game_dialog.detecting_screen"))
+        self._view0_placeholder.setStyleSheet("color: #94a3b8;")
+        form.addRow(self._view0_placeholder)
         self._override_row("rotate", tr("game_opt.rotate"), form, "bool")
         self._override_row("artwork_crop", tr("game_opt.artwork_crop"), form, "bool")
         self._override_row("unevenstretch", tr("game_opt.unevenstretch"), form, "bool")
         self._override_row("keepaspect", tr("game_opt.keepaspect"), form, "bool")
+
+        self._screen_thread = ScreenInfoThread(self.rom_name)
+        self._screen_thread.info_ready.connect(self._on_screen_info)
+        self._screen_thread.start_detached()
         return w
+
+    def _on_screen_info(self, info):
+        self._video_form.removeRow(self._view0_placeholder)
+        self._override_radio_row(
+            "view0", tr("game_opt.view0"), self._video_form,
+            options=self._screen0_view_options(info), row=0,
+        )
 
     def _build_placeholder_page(self) -> QWidget:
         w = QWidget()

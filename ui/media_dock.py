@@ -1,4 +1,3 @@
-from collections import OrderedDict
 from typing import Optional
 
 from PyQt6.QtCore import QSize, Qt, QThreadPool, QTimer, pyqtSignal
@@ -10,6 +9,7 @@ from PyQt6.QtWidgets import (
 from core.dat_parser import DATIndexTask
 from core.image_loader import MediaImageTask
 from database.db_manager import DatabaseManager
+from utils.lru_cache import LRUCache
 from utils.path_helper import PathHelper
 from utils.logger import get_logger
 log = get_logger(__name__)
@@ -97,8 +97,9 @@ class MediaDockWidget(QDockWidget):
         self.current_rom = ""
         self._request_serial = 0
         self._tasks = set()
-        self._cache = OrderedDict()
-        self._cache_bytes = 0
+        self._cache: LRUCache[tuple, QImage] = LRUCache(
+            self.CACHE_MAX_ITEMS, self.CACHE_LIMIT_BYTES, lambda image: image.sizeInBytes() if image is not None else 0
+        )
 
         self._init_ui()
 
@@ -179,8 +180,7 @@ class MediaDockWidget(QDockWidget):
         label.request_id = request_id
 
         if cache_key in self._cache:
-            image = self._cache.pop(cache_key)
-            self._cache[cache_key] = image
+            image = self._cache.get(cache_key)
             if image is None:
                 label.show_missing()
             else:
@@ -208,7 +208,7 @@ class MediaDockWidget(QDockWidget):
         label = self.media_labels[result["label_index"]]
         image = result["image"]
         cache_key = self._cache_key(label, result["rom_name"], task.target_size)
-        self._store_cache(cache_key, image)
+        self._cache.put(cache_key, image)
 
         if label.request_id != result["request_id"] or label.current_rom != result["rom_name"]:
             return
@@ -221,25 +221,8 @@ class MediaDockWidget(QDockWidget):
     def _cache_key(label: ScalableImageLabel, rom_name: str, size: QSize) -> tuple:
         return (label.folder_name, rom_name.lower(), size.width(), size.height())
 
-    def _store_cache(self, key: tuple, image: Optional[QImage]):
-        image_bytes = image.sizeInBytes() if image is not None else 0
-        if image_bytes > self.CACHE_LIMIT_BYTES:
-            return
-
-        previous = self._cache.pop(key, None)
-        if previous is not None:
-            self._cache_bytes -= previous.sizeInBytes()
-        self._cache[key] = image
-        self._cache_bytes += image_bytes
-
-        while self._cache_bytes > self.CACHE_LIMIT_BYTES or len(self._cache) > self.CACHE_MAX_ITEMS:
-            _, evicted = self._cache.popitem(last=False)
-            if evicted is not None:
-                self._cache_bytes -= evicted.sizeInBytes()
-
     def clear_cache(self):
         self._cache.clear()
-        self._cache_bytes = 0
 
     def refresh_media(self):
         """Invalida miniaturas tras una auditoría y recarga solo la visible."""

@@ -1,11 +1,10 @@
 from PyQt6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLineEdit,
+    QApplication, QMainWindow, QWidget, QLineEdit,
     QPushButton, QLabel, QHeaderView, QMessageBox, QToolBar, QMenu, QStatusBar,
     QInputDialog, QStackedWidget
 )
-from PyQt6.QtCore import Qt, QItemSelection, QTimer, QElapsedTimer, QProcess
+from PyQt6.QtCore import QEventLoop, QThread, QThreadPool, Qt, QItemSelection, QTimer, QElapsedTimer, QProcess
 from PyQt6.QtGui import QAction, QActionGroup, QIcon, QPixmap, QPainter, QPen, QColor
-from pathlib import Path
 from typing import Optional
 
 from database.db_manager import DatabaseManager
@@ -13,10 +12,11 @@ from core.mame_runner import MAMERunner
 from core.rom_scanner import ROMScannerThread
 from core.rom_verifier import RomVerifyThread
 from core.favorites_sync import FavoritesSyncManager
+from core import library
+from core.game_loader import GameLoadTask
 from core.search_query import parse_query, SYNTAX_HELP
-from core.romset_importer import (
-    CATALOG_FINGERPRINT_KEY, RomsetImportThread, get_mame_fingerprint
-)
+from core.romset_importer import RomsetImportThread
+from ui.library_actions import LibraryActionsMixin
 from ui.game_table import GameTableModel, GameTableView
 from ui.game_grid import GameGridModel, GameGridView
 from ui.shortcuts_dialog import ShortcutsDialog
@@ -32,12 +32,11 @@ from ui.about_dialog import AboutDialog
 from ui.styles import THEMES, DEFAULT_THEME_ID, apply_theme, is_valid_theme_id, current_colors
 from utils.path_helper import PathHelper
 from utils.config_manager import ConfigManager
-from utils.game_regions import get_region_label, get_regions_for_title
 from utils.version import MAMEXRD_VERSION
 from utils.logger import get_logger
 log = get_logger(__name__)
 
-class MainWindow(QMainWindow):
+class MainWindow(LibraryActionsMixin, QMainWindow):
     """
     Ventana Principal MAMEXrd 100% Funcional (Réplica M+GUI / MAMEPGUI 1.8.2).
     Integra menú contextual de clic derecho, árbol de carpetas dinámico, tabla central,
@@ -45,8 +44,7 @@ class MainWindow(QMainWindow):
     """
     SEARCH_DEBOUNCE_MS = 120
     SELECTION_DEBOUNCE_MS = 80
-    DEFAULT_COLUMN_WIDTHS = (280, 95, 60, 135, 105, 150, 100, 90, 60, 130, 80)
-    AUDIT_MIN_DIALOG_MS = 700
+    DEFAULT_COLUMN_WIDTHS = (280, 95, 60, 135, 105, 150, 60, 105, 90, 60, 130, 80)
     MAME_VERSION_ARGS = ("-version",)
 
     def __init__(self):
@@ -58,7 +56,11 @@ class MainWindow(QMainWindow):
         self.favorites_sync = FavoritesSyncManager(self.db_manager)
         self.mame_runner = MAMERunner(self)
         self.selected_rom: str = ""
-        self.all_games = []
+        self.all_games: list = []
+        self._games_by_rom: dict = {}
+        self._load_generation = 0
+        self._games_loading = False
+        self._load_task: Optional[GameLoadTask] = None
         self.current_filter_type = "all"
         self.current_filter_value = ""
         self.config_manager = ConfigManager()
@@ -66,8 +68,14 @@ class MainWindow(QMainWindow):
         self._pending_media_rom = ""
         self._pending_media_driver = ""
         self._sort_before_usage = None
-        self._play_timer = None
+        self._play_timer: Optional[QElapsedTimer] = None
         self._playing_rom = ""
+        self._pre_launch_maximized = False
+        self._pre_launch_geometry: Optional[bytes] = None
+        self._audit_dialog_elapsed: Optional[QElapsedTimer] = None
+        self.verify_thread: Optional[RomVerifyThread] = None
+        self.scan_thread: Optional[ROMScannerThread] = None
+        self.import_thread: Optional[RomsetImportThread] = None
 
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
@@ -172,6 +180,8 @@ class MainWindow(QMainWindow):
         self.config_manager.set_window_state(bytes(self.saveState()))
         self.config_manager.set_expanded_roms(self.table_view.expanded_roms)
         self._save_column_layout()
+        self._stop_verification()
+        self._load_generation += 1  # descarta el resultado de una carga que siga en curso
         super().closeEvent(event)
 
     def _save_column_layout(self):
@@ -188,26 +198,6 @@ class MainWindow(QMainWindow):
                     "No MAME executable was configured, so the game list will be empty.\n"
                     "You can set it later from Options > Configure MAME Executable..."
                 )
-
-    def _catalog_needs_import(self) -> bool:
-        mame_exe = PathHelper.get_mame_executable()
-        if not mame_exe:
-            return False
-        try:
-            fingerprint = get_mame_fingerprint(mame_exe)
-        except OSError as exc:
-            log.error(f"Could not check the MAME fingerprint: {exc}")
-            return False
-        return (
-            not self.all_games
-            or self.db_manager.get_metadata(CATALOG_FINGERPRINT_KEY) != fingerprint
-        )
-
-    def _on_configure_mame_path(self):
-        """Permite reconfigurar mame.exe e importa solamente si cambió su huella."""
-        dialog = FirstBootDialog(self)
-        if dialog.exec() and self._catalog_needs_import():
-            self._on_import_full_romset()
 
     def _init_menu_bar(self):
         menubar = self.menuBar()
@@ -258,15 +248,15 @@ class MainWindow(QMainWindow):
 
         # Menú Options
         options_menu = menubar.addMenu("Options")
-        audit_act = QAction("🔍 Audit / Scan ROMs", self)
+        audit_act = QAction("🔍 Scan ROMs", self)
         audit_act.setShortcut("F5")
         audit_act.triggered.connect(self._on_audit_roms)
         options_menu.addAction(audit_act)
 
-        self.verify_act = QAction("✔ Verify ROMs (-verifyroms)", self)
-        self.verify_act.setShortcut("F6")
-        self.verify_act.triggered.connect(self._on_verify_roms)
-        options_menu.addAction(self.verify_act)
+        verify_act = QAction("✅ Verify ROMs with MAME", self)
+        verify_act.setShortcut("F6")
+        verify_act.triggered.connect(self._on_verify_roms)
+        options_menu.addAction(verify_act)
 
         import_act = QAction("📀 Import Full Romset (-listxml)", self)
         import_act.triggered.connect(self._on_import_full_romset)
@@ -326,8 +316,13 @@ class MainWindow(QMainWindow):
         self.play_btn.setObjectName("launchBtn")
         self.play_btn.clicked.connect(self._on_launch_game)
 
-        self.audit_btn = QPushButton("🔍 AUDIT ROMS")
+        self.audit_btn = QPushButton("🔍 SCAN ROMS")
+        self.audit_btn.setToolTip("Scan the roms/ folder (F5)")
         self.audit_btn.clicked.connect(self._on_audit_roms)
+
+        self.verify_btn = QPushButton("✅ VERIFY ROMS")
+        self.verify_btn.setToolTip("Verify your ROMs with MAME (F6). Press again to cancel.")
+        self.verify_btn.clicked.connect(self._on_verify_roms)
 
         self.toggle_folder_btn = QPushButton("📁 FOLDERS")
         self.toggle_folder_btn.clicked.connect(self._toggle_folder_dock)
@@ -340,6 +335,7 @@ class MainWindow(QMainWindow):
 
         toolbar.addWidget(self.play_btn)
         toolbar.addWidget(self.audit_btn)
+        toolbar.addWidget(self.verify_btn)
         toolbar.addWidget(self.toggle_folder_btn)
         toolbar.addWidget(self.toggle_media_btn)
         toolbar.addWidget(self.settings_btn)
@@ -413,12 +409,19 @@ class MainWindow(QMainWindow):
         header.setSectionsMovable(False)
         header.setStretchLastSection(True)
         widths = self.config_manager.get_table_column_widths()
+        hidden = set(self.config_manager.get_hidden_columns())
+        verified = GameTableModel.VERIFIED_COLUMN
+        if len(widths) == len(self.table_model.COLUMNS) - 1:
+            # Disposición guardada antes de la columna Verified: se inserta y se desplazan las posteriores.
+            widths = widths[:verified] + [GameTableModel.VERIFIED_DEFAULT_WIDTH] + widths[verified:]
+            hidden = {column + 1 if column >= verified else column for column in hidden}
+            self.config_manager.set_table_column_widths(widths)
+            self.config_manager.set_hidden_columns(sorted(hidden))
         layout_is_new = len(widths) != len(self.table_model.COLUMNS)
         if layout_is_new:
             widths = self.DEFAULT_COLUMN_WIDTHS
         for column, width in enumerate(widths):
             self.table_view.setColumnWidth(column, width)
-        hidden = set(self.config_manager.get_hidden_columns())
         if layout_is_new:
             # Primera vez con las columnas de estadísticas: quedan ocultas hasta que se activen.
             hidden |= set(GameTableModel.DEFAULT_HIDDEN_COLUMNS)
@@ -467,7 +470,6 @@ class MainWindow(QMainWindow):
         self.table_view.play_requested.connect(self._on_launch_specific_rom)
         self.table_view.record_requested.connect(self._on_record_game)
         self.table_view.favorite_toggled.connect(self._on_toggle_favorite)
-        self.table_view.audit_requested.connect(self._on_audit_single_game)
         self.table_view.properties_requested.connect(self._on_show_properties)
         self.table_view.add_to_folder_requested.connect(self._on_add_to_folder)
         self.table_view.new_folder_requested.connect(self._on_new_folder_requested)
@@ -483,13 +485,48 @@ class MainWindow(QMainWindow):
         self.mame_runner.error.connect(self._on_mame_error)
 
     def _load_games(self):
-        self.all_games = self.db_manager.get_all_games()
-        for game in self.all_games:
-            game["_regions"] = get_regions_for_title(game.get("title", ""))
+        """Recarga el catálogo en segundo plano; la tabla se actualiza al llegar el resultado.
+
+        Una carga nueva anula a la anterior: solo se aplica la más reciente.
+        """
+        self._load_generation += 1
+        self._games_loading = True
+        if not self.all_games:
+            self.status_count_lbl.setText("Loading games...")
+        task = GameLoadTask(self.db_manager, self._load_generation)
+        task.signals.loaded.connect(self._on_games_loaded)
+        task.signals.failed.connect(self._on_games_load_failed)
+        self._load_task = task  # la ventana conserva la referencia hasta que llegue el resultado
+        QThreadPool.globalInstance().start(task)
+
+    def _on_games_loaded(self, generation: int, games: list):
+        if generation != self._load_generation:
+            return
+        self._games_loading = False
+        self._load_task = None
+        self.all_games = games
+        self._games_by_rom = {game["rom_name"]: game for game in games}
         if self.search_bar.text().strip():
             self._apply_search()
         else:
             self._apply_filter(self.current_filter_type, self.current_filter_value)
+
+    def _on_games_load_failed(self, generation: int, message: str):
+        if generation != self._load_generation:
+            return
+        self._games_loading = False
+        self._load_task = None
+        self.status_count_lbl.setText("Could not load games")
+        self.statusbar.showMessage(f"Could not load the game list: {message}", 10000)
+
+    def wait_for_games(self, timeout_ms: int = 15000) -> bool:
+        """Espera a que termine la carga en curso sin congelar los eventos (pruebas y scripts)."""
+        timer = QElapsedTimer()
+        timer.start()
+        while self._games_loading and timer.elapsed() < timeout_ms:
+            QApplication.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
+            QThread.msleep(5)
+        return not self._games_loading
 
     def _on_game_selected(self, selected: QItemSelection, deselected: QItemSelection):
         indexes = selected.indexes()
@@ -514,19 +551,8 @@ class MainWindow(QMainWindow):
         if self.central_stack.currentWidget() is self.grid_view:
             self._grid_refresh_timer.start()
 
-    def _flatten_table_games(self) -> list:
-        games = []
-
-        def walk(nodes):
-            for node in nodes:
-                games.append(node.game)
-                walk(node.children)
-
-        walk(self.table_model._root_nodes)
-        return games
-
     def _refresh_grid(self):
-        self.grid_model.set_games(self._flatten_table_games())
+        self.grid_model.set_games(self.table_model.flat_games())
         if self.selected_rom:
             self.grid_view.select_rom(self.selected_rom)
 
@@ -541,7 +567,7 @@ class MainWindow(QMainWindow):
             self.table_view.setFocus()
 
     def _on_grid_game_selected(self, rom_name: str):
-        game = next((g for g in self.all_games if g.get("rom_name") == rom_name), None)
+        game = self._games_by_rom.get(rom_name)
         if game:
             self._select_game(game)
 
@@ -572,11 +598,13 @@ class MainWindow(QMainWindow):
         self._apply_search()
 
     def _apply_search(self):
+        if self._games_loading and not self.all_games:
+            return  # la primera carga aplicará la búsqueda al terminar
         text = self.search_bar.text()
         base_games = self._get_category_games(self.current_filter_type, self.current_filter_value)
         if not text.strip():
             self.table_model.set_games(base_games)
-            label = self._get_filter_label(self.current_filter_type, self.current_filter_value)
+            label = library.category_label(self.current_filter_type, self.current_filter_value)
             self.status_count_lbl.setText(f"{self.table_model.game_count()} games in '{label}'")
             return
 
@@ -593,7 +621,7 @@ class MainWindow(QMainWindow):
         self.config_manager.set_last_category(filter_type, filter_value)
 
     # Orden automático de las carpetas de uso: columna de estadística, de mayor a menor.
-    USAGE_SORT = {"recent": 9, "most_played": 8}
+    USAGE_SORT = {"recent": 10, "most_played": 9}
 
     def _apply_usage_sort(self, filter_type: str, filter_value: str):
         """Recently/Most Played se ordenan por su estadística y al salir se restaura el orden previo."""
@@ -610,77 +638,15 @@ class MainWindow(QMainWindow):
             self.table_view.sortByColumn(section, order)
 
     def _get_category_games(self, filter_type: str, filter_value: str) -> list:
-        """Devuelve la lista de juegos de una categoría del Folder List, sin tocar la tabla ni el estado persistido."""
-        if filter_type == "all":
-            return self.all_games
-        elif filter_type == "available":
-            val = int(filter_value)
-            return [g for g in self.all_games if g.get("has_rom") == val]
-        elif filter_type == "favorite":
-            return [g for g in self.all_games if g.get("is_favorite") == 1]
-        elif filter_type == "manufacturer":
-            return [g for g in self.all_games if filter_value.lower() in g.get("manufacturer", "").lower()]
-        elif filter_type == "year":
-            return [g for g in self.all_games if g.get("year") == filter_value]
-        elif filter_type == "region":
-            return [
-                g for g in self.all_games
-                if filter_value in (
-                    g.get("_regions") or get_regions_for_title(g.get("title", ""))
-                )
-            ]
-        elif filter_type == "status":
-            return [g for g in self.all_games if g.get("driver_status") == filter_value]
-        elif filter_type == "clone":
-            val = int(filter_value)
-            return [g for g in self.all_games if g.get("is_clone") == val]
-        elif filter_type == "custom_folder":
-            roms_in_folder = set(self.db_manager.get_roms_in_folder(filter_value))
-            return [g for g in self.all_games if g.get("rom_name") in roms_in_folder]
-        elif filter_type == "usage":
-            return self._get_usage_games(filter_value)
-        elif filter_type == "verify":
-            return [g for g in self.all_games if g.get("verify_status") == filter_value]
-        else:
-            return self.all_games
-
-    RECENT_LIMIT = 20
-
-    def _get_usage_games(self, kind: str) -> list:
-        played = [g for g in self.all_games if (g.get("play_count") or 0) > 0]
-        if kind == "recent":
-            played.sort(key=lambda g: str(g.get("last_played") or ""), reverse=True)
-            return played[:self.RECENT_LIMIT]
-        if kind == "most_played":
-            return played
-        if kind == "never_played":
-            return [g for g in self.all_games if not (g.get("play_count") or 0) and g.get("has_rom")]
-        return []
-
-    def _get_filter_label(self, filter_type: str, filter_value: str) -> str:
-        if filter_type in ("manufacturer", "year", "custom_folder"):
-            return filter_value
-        if filter_type == "region":
-            return get_region_label(filter_value)
-        return {
-            ("usage", "recent"): "Recently Played",
-            ("usage", "most_played"): "Most Played",
-            ("usage", "never_played"): "Never Played",
-            ("verify", "good"): "Verified: Good",
-            ("verify", "bestavailable"): "Verified: Best Available",
-            ("verify", "bad"): "Verified: Bad",
-            ("all", ""): "All",
-            ("available", "1"): "Available",
-            ("available", "0"): "Unavailable",
-            ("favorite", "1"): "Favorites",
-            ("status", "good"): "Working",
-            ("status", "preliminary"): "Not Working",
-            ("clone", "0"): "Originals",
-            ("clone", "1"): "Clones",
-        }.get((filter_type, filter_value), filter_value or filter_type)
+        """Juegos de una categoría del Folder List, sin tocar la tabla ni el estado persistido."""
+        return library.category_games(
+            self.all_games, filter_type, filter_value, lambda name: self.db_manager.get_roms_in_folder(name)
+        )
 
     def _apply_filter(self, filter_type: str, filter_value: str):
         """Filtra la tabla sin tocar la última categoría persistida (usado por _load_games para no pisar el estado guardado)."""
+        if self._games_loading and not self.all_games:
+            return  # la primera carga aplicará la categoría al terminar
         filtered = self._get_category_games(filter_type, filter_value)
         search_bar = getattr(self, "search_bar", None)
         text = search_bar.text() if search_bar else ""
@@ -690,13 +656,21 @@ class MainWindow(QMainWindow):
             self.status_count_lbl.setText(f"{self.table_model.game_count()} games found")
             return
         self.table_model.set_games(filtered)
-        label = self._get_filter_label(filter_type, filter_value)
+        label = library.category_label(filter_type, filter_value)
         self.status_count_lbl.setText(f"{self.table_model.game_count()} games in '{label}'")
 
     def _on_toggle_favorite(self, rom_name: str, new_favorite_state: bool):
         self.db_manager.set_favorite(rom_name, new_favorite_state)
-        self._load_games()
-        self.folder_dock.reload_tree()
+        game = self._games_by_rom.get(rom_name)
+        if self._games_loading:
+            self._load_games()  # la carga en curso pudo leer antes del cambio
+        elif game is not None:
+            game["is_favorite"] = 1 if new_favorite_state else 0
+            # Solo cambia la lista visible si se está viendo Favorites o hay un filtro de texto activo.
+            if self.current_filter_type == "favorite" or self.search_bar.text().strip():
+                self._apply_search()
+            else:
+                self.table_model.refresh_game(rom_name)
         msg = f"'{rom_name}' added to Favorites" if new_favorite_state else f"'{rom_name}' removed from Favorites"
         self.statusbar.showMessage(msg, 3000)
 
@@ -720,11 +694,8 @@ class MainWindow(QMainWindow):
         self.statusbar.showMessage(f"Starting MAME with replay recording (.inp) for: {rom_name}...", 4000)
         self.mame_runner.launch_game(rom_name, extra_args=["-record", f"{rom_name}.inp"])
 
-    def _on_audit_single_game(self, rom_name: str):
-        self.statusbar.showMessage(f"Auditing ROM: {rom_name}...", 3000)
-
     def _on_show_properties(self, rom_name: str):
-        game = next((g for g in self.all_games if g["rom_name"] == rom_name), None)
+        game = self._games_by_rom.get(rom_name)
         if game:
             info = f"<b>Title:</b> {game.get('title')}<br>" \
                    f"<b>ROM:</b> {game.get('rom_name')}<br>" \
@@ -733,133 +704,6 @@ class MainWindow(QMainWindow):
                    f"<b>Driver:</b> {game.get('driver', 'neogeo.cpp')}<br>" \
                    f"<b>Play Count:</b> {game.get('play_count', 0)}"
             QMessageBox.information(self, f"Properties - {rom_name}", info)
-
-    def _on_verify_roms(self):
-        running = getattr(self, "verify_thread", None)
-        if running and running.isRunning():
-            # Mientras corre, la misma acción cancela la verificación.
-            running.cancel()
-            self.statusbar.showMessage("Cancelling ROM verification...", 3000)
-            return
-        self.verify_thread = RomVerifyThread(self.db_manager)
-        self.verify_thread.progress.connect(
-            lambda n: self.statusbar.showMessage(f"Verifying ROMs... {n} sets checked (F6 to cancel)")
-        )
-        self.verify_thread.verify_finished.connect(self._on_verify_finished)
-        self.verify_thread.verify_error.connect(self._on_verify_failed)
-        self.verify_act.setText("✖ Cancel ROM Verification")
-        self.statusbar.showMessage("Verifying ROMs with MAME... (F6 to cancel)")
-        self.verify_thread.start()
-
-    def _on_verify_finished(self, counts: dict):
-        self._reset_verify_action()
-        self.statusbar.showMessage(
-            f"Verification complete: {counts.get('good', 0)} good, "
-            f"{counts.get('bestavailable', 0)} best available, {counts.get('bad', 0)} bad.",
-            10000,
-        )
-        self._load_games()
-
-    def _on_verify_failed(self, message: str):
-        self._reset_verify_action()
-        self.statusbar.showMessage("ROM verification stopped.", 5000)
-        self._load_games()  # se conservan los resultados parciales
-        if "cancelled" in message:
-            self.statusbar.showMessage(message, 5000)
-            return
-        QMessageBox.warning(self, "Verification", message)
-
-    def _reset_verify_action(self):
-        self.verify_act.setText("✔ Verify ROMs (-verifyroms)")
-
-    def _on_audit_roms(self):
-        running_scan = getattr(self, "scan_thread", None)
-        if running_scan and running_scan.isRunning():
-            self.statusbar.showMessage("A ROM scan is already running.", 3000)
-            return
-        self.statusbar.showMessage("Scanning roms/ folder...")
-        self.audit_btn.setEnabled(False)
-        self._audit_dialog_elapsed = None
-        if self.loading_dialog is None:
-            self.loading_dialog = LoadingDialog(self, "Scanning ROMs...\nChecking the roms/ folder.")
-            self.loading_dialog.show()
-            self._audit_dialog_elapsed = QElapsedTimer()
-            self._audit_dialog_elapsed.start()
-        self.scan_thread = ROMScannerThread(self.db_manager)
-        self.scan_thread.scan_finished.connect(self._on_audit_finished)
-        self.scan_thread.scan_error.connect(self._on_audit_failed)
-        self.scan_thread.start()
-
-    def _on_audit_finished(self, count: int):
-        try:
-            self.statusbar.showMessage(f"Scan completed. Found {count} ROMs.", 5000)
-            self.table_model.clear_icon_cache()
-            self.media_dock.refresh_media()
-            self._load_games()
-        finally:
-            self._finish_audit_ui(respect_min_time=True)
-
-    def _on_audit_failed(self, message: str):
-        self._finish_audit_ui(respect_min_time=False)
-        self.statusbar.showMessage("ROM scan failed.", 5000)
-        QMessageBox.warning(self, "Scan Error", message)
-
-    def _finish_audit_ui(self, respect_min_time: bool):
-        """Reactiva el botón y cierra el spinner; nunca debe quedar colgado."""
-        self.audit_btn.setEnabled(True)
-        elapsed = getattr(self, "_audit_dialog_elapsed", None)
-        self._audit_dialog_elapsed = None
-        remaining = (
-            self.AUDIT_MIN_DIALOG_MS - elapsed.elapsed() if elapsed and respect_min_time else 0
-        )
-        if remaining > 0:
-            dialog = self.loading_dialog
-            QTimer.singleShot(
-                remaining,
-                lambda: self._close_loading_dialog() if self.loading_dialog is dialog else None,
-            )
-        else:
-            self._close_loading_dialog()
-
-    def _on_import_full_romset(self):
-        running_import = getattr(self, "import_thread", None)
-        if running_import and running_import.isRunning():
-            self.statusbar.showMessage("The catalog import is already running.", 3000)
-            return
-        self.statusbar.showMessage("Importing full core catalog...")
-        self.loading_dialog = LoadingDialog(self, "Importing MAME catalog (-listxml)...\nThis may take a few seconds.")
-        self.loading_dialog.show()
-        self.import_thread = RomsetImportThread(self.db_manager)
-        self.import_thread.progress.connect(self._on_import_progress)
-        self.import_thread.import_finished.connect(self._on_import_full_romset_finished)
-        self.import_thread.import_error.connect(self._on_import_full_romset_error)
-        self.import_thread.start()
-
-    def _on_import_progress(self, msg: str):
-        self.statusbar.showMessage(msg)
-        if self.loading_dialog:
-            self.loading_dialog.set_message(msg)
-
-    def _on_import_full_romset_finished(self, count: int):
-        self.statusbar.showMessage(f"Full romset imported: {count} games.", 5000)
-        self.table_model.clear_icon_cache()
-        self._sync_favorites()
-        self._load_games()
-        self.folder_dock.reload_tree()
-        if self.loading_dialog:
-            self.loading_dialog.set_message("Verifying local ROMs in roms/...")
-        # Mark which ROMs are already present in roms/
-        self._on_audit_roms()
-
-    def _on_import_full_romset_error(self, err_msg: str):
-        self.statusbar.clearMessage()
-        self._close_loading_dialog()
-        QMessageBox.warning(self, "Import Error", err_msg)
-
-    def _close_loading_dialog(self):
-        if self.loading_dialog:
-            self.loading_dialog.close()
-            self.loading_dialog = None
 
     def _toggle_folder_dock(self):
         self.folder_dock.setVisible(not self.folder_dock.isVisible())
@@ -878,10 +722,11 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Select Game", "Please select a game from the list.")
             return
 
-        self.db_manager.increment_play_count(self.selected_rom)
         self.mame_runner.launch_game(self.selected_rom)
 
     def _on_mame_started(self):
+        if self.mame_runner.last_rom:
+            self.db_manager.increment_play_count(self.mame_runner.last_rom)
         # Se guarda el estado antes de minimizar porque showNormal() no lo restaura solo
         # (perdería el estado maximizado y volvería siempre a tamaño "normal").
         self._pre_launch_maximized = self.isMaximized()
@@ -893,18 +738,17 @@ class MainWindow(QMainWindow):
 
     def _on_mame_finished(self, exit_code: int):
         self._record_play_session()
-        if getattr(self, "_pre_launch_maximized", False):
+        if self._pre_launch_maximized:
             self.showMaximized()
         else:
             self.showNormal()
-            geometry = getattr(self, "_pre_launch_geometry", None)
-            if geometry:
-                self.restoreGeometry(geometry)
+            if self._pre_launch_geometry:
+                self.restoreGeometry(self._pre_launch_geometry)
 
     def _record_play_session(self):
         """Suma el tiempo jugado y refresca las estadísticas del juego en memoria."""
-        timer = getattr(self, "_play_timer", None)
-        rom = getattr(self, "_playing_rom", "")
+        timer = self._play_timer
+        rom = self._playing_rom
         self._play_timer = None
         self._playing_rom = ""
         if not timer or not rom:
@@ -916,11 +760,13 @@ class MainWindow(QMainWindow):
         fresh = self.db_manager.get_game(rom_name)
         if not fresh:
             return
-        for game in self.all_games:
-            if game.get("rom_name") == rom_name:
-                for key in ("play_count", "last_played", "play_time_seconds"):
-                    game[key] = fresh.get(key)
-                break
+        game = self._games_by_rom.get(rom_name)
+        if self._games_loading:
+            self._load_games()
+            return
+        if game is not None:
+            for key in ("play_count", "last_played", "play_time_seconds"):
+                game[key] = fresh.get(key)
         self.table_model.refresh_game(rom_name)
         if self.current_filter_type == "usage":
             self._apply_search()

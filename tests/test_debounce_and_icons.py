@@ -1,4 +1,5 @@
 import gc
+from PyQt6.QtCore import QThreadPool
 import os
 import sys
 import tempfile
@@ -11,7 +12,6 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 TEMP_ROOT = None  # carpeta temporal del sistema
 
-from PyQt6.QtCore import QItemSelectionModel
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -21,6 +21,12 @@ from ui.game_table import GameTableModel, GameTableView
 from ui.main_window import MainWindow
 from utils.config_manager import ConfigManager
 from utils.path_helper import PathHelper
+
+
+def _loaded(window):
+    """La carga del catálogo es asíncrona: espera a que la tabla tenga los juegos."""
+    assert window.wait_for_games(), "the game list did not load in time"
+    return window
 
 
 def game(rom, title, parent="", has_rom=0):
@@ -46,11 +52,12 @@ class Phase1Tests(unittest.TestCase):
 
     def setUp(self):
         PathHelper.invalidate_cache()
-        self.temp = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True, dir=TEMP_ROOT)
         self.root = Path(self.temp.name)
 
     def tearDown(self):
         PathHelper.invalidate_cache()
+        QThreadPool.globalInstance().waitForDone(5000)
         gc.collect()
         self.temp.cleanup()
 
@@ -115,7 +122,7 @@ class Phase1Tests(unittest.TestCase):
         self.assertTrue(view.isExpanded(model.index(0, 0)))
 
         model.clear_icon_cache()
-        self.assertEqual(model._icon_cache, {})
+        self.assertEqual(len(model._icon_cache), 0)
         view.close()
 
     def test_main_window_debounces_search_and_media(self):
@@ -128,7 +135,7 @@ class Phase1Tests(unittest.TestCase):
         with patch.object(PathHelper, "get_base_dir", return_value=self.root), \
              patch("ui.main_window.DatabaseManager", return_value=db), \
              patch.object(MainWindow, "_check_first_boot", lambda self: None):
-            window = MainWindow()
+            window = _loaded(MainWindow())
             window.media_dock.update_media = Mock()
             window.info_dock.update_info = Mock()
 

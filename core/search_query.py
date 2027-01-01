@@ -12,7 +12,8 @@ Sintaxis (los términos se combinan con AND):
     rom:sf2                 nombre de ROM (alias: name)
     title:"art of"          solo el título (alias: desc)
     clone:yes|no            es clon o no
-    available:yes|no        ROM disponible o no (alias: have)
+    available:yes|no        tiene archivo de ROM propio (alias: have)
+    playable:yes|no         se puede jugar: ROM propia o la del juego padre (clones)
     verified:good|bad|best  resultado de la verificación (alias: verify)
     fav:yes|no              favoritos (alias: favorite)
     played:yes|no           jugado alguna vez
@@ -27,6 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 from utils.game_regions import get_region_label, get_regions_for_title
+from utils.game_state import is_playable
 
 FIELD_ALIASES: Dict[str, str] = {
     "year": "year", "y": "year",
@@ -38,6 +40,7 @@ FIELD_ALIASES: Dict[str, str] = {
     "title": "title", "desc": "title",
     "clone": "clone",
     "available": "available", "have": "available",
+    "playable": "playable",
     "verified": "verified", "verify": "verified",
     "fav": "favorite", "favorite": "favorite",
     "played": "played",
@@ -54,6 +57,7 @@ SYNTAX_HELP = (
     "  status:working  -  working, imperfect, preliminary\n"
     "  rom:sf2   title:\"art of\"  -  ROM name / title only\n"
     "  clone:no   available:yes   fav:yes   played:no\n"
+    "  playable:yes  -  own ROM, or a clone that runs with its parent's ROM\n"
     "  verified:good|bad|best  -  ROM verification result\n"
     "  -clone:yes  -  prefix any term with - to negate it"
 )
@@ -69,7 +73,8 @@ FILTER_SUGGESTIONS = (
     ("rom", "ROM name", ()),
     ("title", "Title only", ()),
     ("clone", "Clones", ("yes", "no")),
-    ("available", "ROM available", ("yes", "no")),
+    ("available", "Has its own ROM file", ("yes", "no")),
+    ("playable", "Playable (own ROM or parent's)", ("yes", "no")),
     ("verified", "ROM verification result", ("good", "best", "bad")),
     ("fav", "Favorites", ("yes", "no")),
     ("played", "Played at least once", ("yes", "no")),
@@ -219,6 +224,8 @@ def _field_predicate(field_name: str, value: str) -> Optional[Predicate]:
         return _flag_predicate(lambda g: bool(g.get("is_clone")), value)
     if field_name == "available":
         return _flag_predicate(lambda g: bool(g.get("has_rom")), value)
+    if field_name == "playable":
+        return _flag_predicate(is_playable, value)
     if field_name == "favorite":
         return _flag_predicate(lambda g: bool(g.get("is_favorite")), value)
     if field_name == "played":

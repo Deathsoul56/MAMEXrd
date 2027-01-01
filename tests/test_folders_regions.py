@@ -1,3 +1,5 @@
+import gc
+from PyQt6.QtCore import QThreadPool
 import os
 import sys
 import tempfile
@@ -14,11 +16,18 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
+from core import library
 from database.db_manager import DatabaseManager
 from ui.folder_dock import FolderListDock
 from ui.main_window import MainWindow
 from utils.game_regions import get_regions_for_title
 from utils.path_helper import PathHelper
+
+
+def _loaded(window):
+    """La carga del catálogo es asíncrona: espera a que la tabla tenga los juegos."""
+    assert window.wait_for_games(), "the game list did not load in time"
+    return window
 
 
 class FolderFeatureTests(unittest.TestCase):
@@ -27,11 +36,13 @@ class FolderFeatureTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True, dir=TEMP_ROOT)
         self.root = Path(self.temp.name)
         self.db = DatabaseManager(self.root / "cache.db")
 
     def tearDown(self):
+        QThreadPool.globalInstance().waitForDone(5000)
+        gc.collect()  # ventanas en ciclos: que se destruyan aquí y no en mitad de otro test
         self.temp.cleanup()
 
     def insert_game(self, rom, title, has_rom=1):
@@ -68,6 +79,8 @@ class FolderFeatureTests(unittest.TestCase):
         QTest.keyClick(dock.tree, Qt.Key.Key_Down)
         self.assertEqual(events[-1], ("available", "1"))
         QTest.keyClick(dock.tree, Qt.Key.Key_Down)
+        self.assertEqual(events[-1], ("available", "playable"))
+        QTest.keyClick(dock.tree, Qt.Key.Key_Down)
         self.assertEqual(events[-1], ("available", "0"))
 
         events.clear()
@@ -97,7 +110,7 @@ class FolderFeatureTests(unittest.TestCase):
             ("region", "europe"): "Europe",
         }
         for (kind, value), expected in labels.items():
-            self.assertEqual(MainWindow._get_filter_label(state, kind, value), expected)
+            self.assertEqual(library.category_label(kind, value), expected)
 
     def test_main_window_keyboard_region_and_status(self):
         self.insert_game("pacman", "Pac-Man (USA)", 1)
@@ -108,7 +121,7 @@ class FolderFeatureTests(unittest.TestCase):
              patch.object(PathHelper, "get_dir", side_effect=lambda name: self.root / name), \
              patch("ui.main_window.DatabaseManager", return_value=self.db), \
              patch.object(MainWindow, "_check_first_boot", lambda self: None):
-            window = MainWindow()
+            window = _loaded(MainWindow())
             self.assertIn("'All'", window.status_count_lbl.text())
 
             window.folder_dock.select_category("available", "1")

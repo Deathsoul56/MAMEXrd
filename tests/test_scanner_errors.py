@@ -1,3 +1,5 @@
+import gc
+from PyQt6.QtCore import QThreadPool
 import os
 import sys
 import tempfile
@@ -18,6 +20,12 @@ from ui.styles import apply_theme, DEFAULT_THEME_ID
 from utils.path_helper import PathHelper
 
 
+def _loaded(window):
+    """La carga del catálogo es asíncrona: espera a que la tabla tenga los juegos."""
+    assert window.wait_for_games(), "the game list did not load in time"
+    return window
+
+
 def run_scan(db, roms_dir):
     """Ejecuta el escaneo y devuelve (resultado, errores)."""
     finished, errors = [], []
@@ -36,7 +44,7 @@ class ScannerTests(unittest.TestCase):
         apply_theme(cls.app, DEFAULT_THEME_ID)
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.root = Path(self.temp.name)
         self.roms = self.root / "roms"
         self.roms.mkdir()
@@ -48,6 +56,8 @@ class ScannerTests(unittest.TestCase):
                     "VALUES (?, ?, '1980', 'X', 'd', 0)", (rom, rom.title()))
 
     def tearDown(self):
+        QThreadPool.globalInstance().waitForDone(5000)
+        gc.collect()  # ventanas en ciclos: que se destruyan aquí y no en mitad de otro test
         self.temp.cleanup()
 
     def _has_rom(self):
@@ -156,14 +166,14 @@ class MainWindowScanErrorTests(unittest.TestCase):
         apply_theme(cls.app, DEFAULT_THEME_ID)
 
     def test_error_closes_spinner_and_reenables_button(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             root = Path(tmp)
             db = DatabaseManager(root / "cache.db")
             with patch.object(PathHelper, "get_base_dir", return_value=root), \
                  patch.object(PathHelper, "get_dir", side_effect=lambda n: root / n), \
                  patch("ui.main_window.DatabaseManager", return_value=db), \
                  patch.object(MainWindow, "_check_first_boot", lambda self: None):
-                window = MainWindow()
+                window = _loaded(MainWindow())
                 window.show()
                 with patch.object(QMessageBox, "warning") as warning:
                     window._on_audit_roms()  # no existe la carpeta roms/

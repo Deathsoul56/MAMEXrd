@@ -1,3 +1,5 @@
+import gc
+from PyQt6.QtCore import QThreadPool
 import os
 import sys
 import tempfile
@@ -19,6 +21,12 @@ from ui.styles import apply_theme, DEFAULT_THEME_ID
 from utils.path_helper import PathHelper
 
 
+def _loaded(window):
+    """La carga del catálogo es asíncrona: espera a que la tabla tenga los juegos."""
+    assert window.wait_for_games(), "the game list did not load in time"
+    return window
+
+
 class F5Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -26,12 +34,14 @@ class F5Tests(unittest.TestCase):
         apply_theme(cls.app, DEFAULT_THEME_ID)
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=TEMP_ROOT)
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True, dir=TEMP_ROOT)
         self.root = Path(self.temp.name)
         (self.root / "roms").mkdir()
         self.db = DatabaseManager(self.root / "cache.db")
 
     def tearDown(self):
+        QThreadPool.globalInstance().waitForDone(5000)
+        gc.collect()  # ventanas en ciclos: que se destruyan aquí y no en mitad de otro test
         self.temp.cleanup()
 
     def _window(self):
@@ -44,7 +54,7 @@ class F5Tests(unittest.TestCase):
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
-        return MainWindow()
+        return _loaded(MainWindow())
 
     def test_dialog_shown_min_time_and_double_f5_ignored(self):
         window = self._window()

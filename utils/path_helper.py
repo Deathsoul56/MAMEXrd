@@ -98,13 +98,6 @@ class PathHelper:
         return target
 
     @classmethod
-    def ensure_dir(cls, folder_name: str) -> Path:
-        """Garantiza la existencia de una carpeta local creando si no existe."""
-        target = cls.get_dir(folder_name)
-        target.mkdir(parents=True, exist_ok=True)
-        return target
-
-    @classmethod
     def get_db_path(cls) -> Path:
         """Devuelve la ruta a la base de datos de caché local."""
         return cls.get_base_dir() / "mame_cache.db"

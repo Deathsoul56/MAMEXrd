@@ -49,7 +49,7 @@ class AboutDialog(QDialog):
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(14, 0, 8, 0)
 
-        title = QLabel(f"About MAMEXrd")
+        title = QLabel("About MAMEXrd")
         title.setStyleSheet("color: #ffffff; font-weight: bold; font-size: 10.5pt; background: transparent;")
         layout.addWidget(title)
         layout.addStretch()
@@ -92,7 +92,7 @@ class AboutDialog(QDialog):
         layout.addLayout(header)
 
         info = QLabel(
-            f"(c) Copyright 2026 - 2026 DeAtSoUl56<br><br>"
+            "(c) Copyright 2026 - 2026 DeAtSoUl56<br><br>"
             "MAMEXrd is a modern, lightweight and portable native frontend for MAME "
             "(Multiple Arcade Machine Emulator), built with Python 3 and PyQt6.<br><br>"
             "Please visit <a href=\"https://www.mamedev.org\">https://www.mamedev.org</a> for "
