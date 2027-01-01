@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.4 (2026-12-31)
+
+- Búsqueda avanzada: filtros por campo (`year:1990-1995`, `mfr:capcom`, `region:usa`, `status:working`, `clone:no`, `verified:bad`, `played:yes`...), frases entre comillas y negación con `-`. Con doble clic en la barra de búsqueda se despliega la lista de filtros; la sintaxis también sale en el tooltip y en Help > Keyboard Shortcuts & Search Syntax (F1).
+- Estadísticas de uso: columnas **Last Played** y **Play Time** (ocultas por defecto) y carpetas Recently Played (las 20 últimas) y Never Played.
+- Verificación fina de ROMs con `mame -verifyroms` (Options > Verify ROMs, F6, cancelable): la columna ROM distingue Good / Best available / Bad y hay carpetas por resultado.
+- Vista de cuadrícula con las capturas de pantalla (View > Grid View, Ctrl+G) y opción para ocultar clones (Ctrl+H); ambas se recuerdan entre sesiones.
+- Atajos documentados: Ctrl+F (buscar), Ctrl+H, Ctrl+G, Ctrl+1/Ctrl+2, Ctrl+Q, F1, F5, F6.
+- Registro de actividad en `logs/mamexrd.log` (rotativo) y diálogo de error con acceso al log en caso de fallo inesperado.
+- El escaneo de ROMs informa de errores (carpeta `roms/` ausente, fallos de base de datos) en lugar de mostrar "0 ROMs" en silencio y revierte la transacción.
+- Los combos de configuración del core ya no son editables (solo valores válidos).
+- Al cambiar de categoría con texto en la barra de búsqueda, el filtro se mantiene aplicado; la columna ROM es más ancha para mostrar «Best available».
+- Suite de pruebas automatizadas en `tests/` y workflow de GitHub Actions que las ejecuta; el release publica las notas desde este archivo.
+- Los juegos sin fabricante se muestran como "Unknown".
+
 ## v0.3 (2026-12-26)
 
 - Rendimiento: búsqueda y selección con debounce, iconos y medios cargados en segundo plano con caché acotada, índice de `history.dat`/`mameinfo.dat` persistido en SQLite e importación en streaming de `-listxml`.
