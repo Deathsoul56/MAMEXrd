@@ -14,6 +14,9 @@ class FolderListDock(QDockWidget):
     """
     category_selected = pyqtSignal(str, str)  # (tipo_filtro, valor_filtro)
 
+    # Carpetas de uso desactivadas: el código se conserva pero no se muestran al usuario.
+    DISABLED_USAGE_FOLDERS = ("most_played",)
+
     def __init__(self, db_manager: DatabaseManager, parent=None):
         super().__init__("Folder List", parent)
         self.setObjectName("FolderListDock")
@@ -117,6 +120,27 @@ class FolderListDock(QDockWidget):
         clones_item = QTreeWidgetItem(["Clones"])
         clones_item.setData(0, Qt.ItemDataRole.UserRole, ("clone", "1"))
         self.tree.addTopLevelItem(clones_item)
+
+        # Categorías de uso: se alimentan del contador/fecha/tiempo de juego
+        for text, value in (
+            ("Recently Played", "recent"),
+            ("Most Played", "most_played"),
+            ("Never Played", "never_played"),
+        ):
+            if value in self.DISABLED_USAGE_FOLDERS:
+                continue
+            stats_item = QTreeWidgetItem([text])
+            stats_item.setData(0, Qt.ItemDataRole.UserRole, ("usage", value))
+            self.tree.addTopLevelItem(stats_item)
+
+        # Categoría: resultado de `mame -verifyroms`
+        verify_root = QTreeWidgetItem(["ROM Verification"])
+        verify_root.setData(0, Qt.ItemDataRole.UserRole, ("root", "verify"))
+        for text, value in (("Good", "good"), ("Best Available", "bestavailable"), ("Bad", "bad")):
+            child = QTreeWidgetItem([text])
+            child.setData(0, Qt.ItemDataRole.UserRole, ("verify", value))
+            verify_root.addChild(child)
+        self.tree.addTopLevelItem(verify_root)
 
         # Categoría: Carpetas personalizadas creadas por el usuario
         custom_root = QTreeWidgetItem(["Custom Folders"])

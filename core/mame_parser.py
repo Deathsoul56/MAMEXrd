@@ -5,6 +5,8 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional
 from utils.path_helper import PathHelper
 from database.db_manager import DatabaseManager
+from utils.logger import get_logger
+log = get_logger(__name__)
 
 def clean_bytes_to_text(raw_bytes: bytes) -> str:
     """Elimina caracteres nulos a nivel de byte antes de decodificar a texto."""
@@ -63,7 +65,7 @@ class MAMEInfoParser:
         Ejecuta `mame.exe -listfull` para obtener títulos limpios y oficiales de las ROMs.
         """
         if not self.mame_exe.exists():
-            print(f"mame.exe not found at: {self.mame_exe}")
+            log.error(f"mame.exe not found at: {self.mame_exe}")
             return 0
 
         cmd = [str(self.mame_exe), "-listfull"]
@@ -96,12 +98,12 @@ class MAMEInfoParser:
                         updates
                     )
                     conn.commit()
-                print(f"Titles updated for {len(updates)} games via -listfull.")
+                log.info(f"Titles updated for {len(updates)} games via -listfull.")
                 return len(updates)
 
         except Exception as e:
             import traceback
-            print(f"Exception in update_titles_from_listfull: {e}")
+            log.error(f"Exception in update_titles_from_listfull: {e}")
             traceback.print_exc()
 
         return 0
@@ -167,7 +169,7 @@ class MAMEInfoParser:
                     total_updated += len(updates)
 
             except Exception as e:
-                print(f"Exception parsing XML for batch {i}: {e}")
+                log.error(f"Exception parsing XML for batch {i}: {e}")
 
-        print(f"Full XML metadata updated for {total_updated} games.")
+        log.info(f"Full XML metadata updated for {total_updated} games.")
         return total_updated

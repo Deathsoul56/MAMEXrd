@@ -1,31 +1,45 @@
 import sys
-import traceback
-import tempfile
-from pathlib import Path
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMessageBox
 from ui.main_window import MainWindow
+from ui.crash_dialog import CrashReporter
 from ui.styles import apply_theme, DEFAULT_THEME_ID, is_valid_theme_id
 from utils.app_icon import get_app_icon
 from utils.config_manager import ConfigManager
+from utils.logger import get_log_path, get_logger, install_excepthooks, setup_logging
+from utils.version import MAMEXRD_VERSION
 
-def _log_crash(exc_type, exc_value, exc_tb):
-    log_path = Path(tempfile.gettempdir()) / "mamexrd_crash.log"
-    with open(log_path, "w", encoding="utf-8") as f:
-        traceback.print_exception(exc_type, exc_value, exc_tb, file=f)
-
-sys.excepthook = _log_crash
 
 def main():
+    setup_logging()
+    install_excepthooks()
+    log = get_logger()
+    log.info("Starting MAMEXrd %s (Python %s)", MAMEXRD_VERSION, sys.version.split()[0])
+
     app = QApplication(sys.argv)
     app.setApplicationName("MAMEXrd")
     app.setWindowIcon(get_app_icon())
     theme_id = ConfigManager().get_theme()
     apply_theme(app, theme_id if is_valid_theme_id(theme_id) else DEFAULT_THEME_ID)
 
-    window = MainWindow()
+    reporter = CrashReporter()
+    reporter.install()
+
+    try:
+        window = MainWindow()
+    except Exception:
+        log.exception("MAMEXrd could not start")
+        QMessageBox.critical(
+            None, "MAMEXrd could not start",
+            "An error prevented MAMEXrd from starting.\n\n"
+            f"Details were saved to:\n{get_log_path()}",
+        )
+        sys.exit(1)
+    reporter._parent_widget = window
     window.show()
-    
-    sys.exit(app.exec())
+
+    exit_code = app.exec()
+    log.info("MAMEXrd closed (exit code %s)", exit_code)
+    sys.exit(exit_code)
 
 if __name__ == "__main__":
     main()

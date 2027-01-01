@@ -4,6 +4,8 @@ from pathlib import Path
 from typing import Iterator, List, Dict, Any, Optional, Set
 from core.favorites_file import FAVORITES_FILE_HASH_KEY, write_favorites_file
 from utils.path_helper import PathHelper
+from utils.logger import get_logger
+log = get_logger(__name__)
 
 class DatabaseManager:
     """
@@ -129,6 +131,8 @@ class DatabaseManager:
             "is_favorite": "BOOLEAN DEFAULT 0",
             "play_count": "INTEGER DEFAULT 0",
             "last_played": "DATETIME",
+            "play_time_seconds": "INTEGER DEFAULT 0",
+            "verify_status": "TEXT",
         }
 
         existing_columns = {row["name"] for row in conn.execute("PRAGMA table_info(games)")}
@@ -195,7 +199,7 @@ class DatabaseManager:
             file_hash = write_favorites_file(fav_ini, self.get_favorite_roms())
             self.set_metadata(FAVORITES_FILE_HASH_KEY, file_hash)
         except Exception as e:
-            print(f"Error exportando Favorites.ini: {e}")
+            log.error(f"Error exporting Favorites.ini: {e}")
 
     def get_custom_folders(self) -> List[str]:
         """Devuelve los nombres de las carpetas personalizadas creadas por el usuario."""
@@ -240,6 +244,32 @@ class DatabaseManager:
                 WHERE rom_name = ?
             """, (rom_name,))
             conn.commit()
+
+    def add_play_time(self, rom_name: str, seconds: int):
+        """Suma el tiempo de una sesión de juego (en segundos)."""
+        if seconds <= 0:
+            return
+        with self.connection() as conn:
+            conn.execute(
+                "UPDATE games SET play_time_seconds = COALESCE(play_time_seconds, 0) + ? "
+                "WHERE rom_name = ?",
+                (int(seconds), rom_name),
+            )
+
+    def get_game(self, rom_name: str) -> Optional[Dict[str, Any]]:
+        with self.connection() as conn:
+            row = conn.execute("SELECT * FROM games WHERE rom_name = ?", (rom_name,)).fetchone()
+            return dict(row) if row else None
+
+    def set_verify_results(self, results: Dict[str, str]):
+        """Guarda por lotes el resultado de `mame -verifyroms` (good/bestavailable/bad)."""
+        if not results:
+            return
+        with self.connection() as conn:
+            conn.executemany(
+                "UPDATE games SET verify_status = ? WHERE rom_name = ?",
+                ((status, rom) for rom, status in results.items()),
+            )
 
     def get_all_games(self, filter_roms_exist: bool = False, favorite_only: bool = False) -> List[Dict[str, Any]]:
         """Obtiene la lista de juegos filtrada."""

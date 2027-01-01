@@ -2,7 +2,9 @@ from PyQt6.QtCore import QObject, QProcess, pyqtSignal
 from pathlib import Path
 from typing import List, Optional
 from utils.path_helper import PathHelper
+from utils.logger import get_logger
 
+log = get_logger(__name__)
 class MAMERunner(QObject):
     """
     Gestor de ejecución asíncrona de mame.exe mediante QProcess.
@@ -43,6 +45,7 @@ class MAMERunner(QObject):
             args.extend(extra_args)
 
         self.process.start(str(mame_exe), args)
+        log.info("Launching MAME: %s %s", mame_exe, " ".join(args))
         return True
 
     def _on_started(self):
@@ -61,8 +64,12 @@ class MAMERunner(QObject):
                 err_msg = f"MAME exited with code {exit_code}."
 
             self.error.emit(f"Could not run '{self.last_rom}':\n\n{err_msg}")
-        
+            log.error("MAME exited with code %s for '%s': %s", exit_code, self.last_rom, err_msg[:500])
+        else:
+            log.info("MAME finished normally for '%s'", self.last_rom)
+
         self.finished.emit(exit_code)
 
     def _on_error(self, error_code: QProcess.ProcessError):
+        log.error("MAME process error: %s", error_code)
         self.error.emit(f"Error starting the MAME process: {error_code}")

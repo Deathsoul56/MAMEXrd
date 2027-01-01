@@ -1,4 +1,5 @@
 from typing import List, Dict, Any, Optional
+from datetime import datetime, timezone
 from PyQt6.QtCore import (
     QAbstractItemModel, Qt, QModelIndex, QThreadPool, pyqtSignal, QPoint, QSize
 )
@@ -25,11 +26,17 @@ class GameTableModel(QAbstractItemModel):
     Los juegos originales aparecen como nodos raíz y sus clones se anidan como hijos
     expandibles, en lugar de listarse todos en un único nivel plano.
     Columns: Description | Name | Year | Manufacturer | Region | Driver | ROM | Clone of
+             | Plays | Last Played | Play Time
     """
     COLUMNS = [
-        "Description", "Name", "Year", "Manufacturer", "Region", "Driver", "ROM", "Clone of"
+        "Description", "Name", "Year", "Manufacturer", "Region", "Driver", "ROM", "Clone of",
+        "Plays", "Last Played", "Play Time",
     ]
-    CENTER_COLUMNS = {2, 6}  # Year y ROM
+    CENTER_COLUMNS = {2, 6, 8, 10}  # Year, ROM, Plays y Play Time
+    # Columnas de estadísticas: ocultas por defecto para no recargar la tabla.
+    DEFAULT_HIDDEN_COLUMNS = (8, 9, 10)
+    # Columnas desactivadas: el código se conserva, pero siempre ocultas y fuera del menú.
+    DISABLED_COLUMNS = (8,)  # Plays
 
     def __init__(self, games: Optional[List[Dict[str, Any]]] = None):
         super().__init__()
@@ -42,6 +49,8 @@ class GameTableModel(QAbstractItemModel):
         self._root_nodes: List[GameNode] = []
         self._sort_column = 0
         self._sort_order = Qt.SortOrder.AscendingOrder
+        self._hide_clones = False
+        self._games: List[Dict[str, Any]] = []
         self.set_games(games or [])
 
     def _sort_key(self, game: Dict[str, Any], column: int):
@@ -61,7 +70,45 @@ class GameTableModel(QAbstractItemModel):
             return 1 if game.get("has_rom") else 0
         elif column == 7:
             return (game.get("parent_rom") or ("1" if game.get("is_clone") else "")).lower()
+        elif column == 8:
+            return int(game.get("play_count") or 0)
+        elif column == 9:
+            return str(game.get("last_played") or "")
+        elif column == 10:
+            return int(game.get("play_time_seconds") or 0)
         return ""
+
+    _VERIFY_LABELS = {"good": "Good", "bestavailable": "Best available", "bad": "Bad"}
+
+    @classmethod
+    def _rom_display(cls, game: Dict[str, Any]) -> str:
+        if not game.get("has_rom"):
+            return "No"
+        return cls._VERIFY_LABELS.get(str(game.get("verify_status") or ""), "Yes")
+
+    @staticmethod
+    def _last_played_display(game: Dict[str, Any]) -> str:
+        raw = str(game.get("last_played") or "")
+        if not raw:
+            return ""
+        try:
+            utc = datetime.strptime(raw[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            return utc.astimezone().strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            return raw
+
+    @staticmethod
+    def format_play_time(seconds: int) -> str:
+        seconds = int(seconds or 0)
+        if seconds <= 0:
+            return ""
+        hours, rest = divmod(seconds, 3600)
+        minutes = rest // 60
+        if hours:
+            return f"{hours}h {minutes:02d}m"
+        if minutes:
+            return f"{minutes}m"
+        return f"{seconds}s"
 
     @staticmethod
     def _region_display(game: Dict[str, Any]) -> str:
@@ -114,25 +161,59 @@ class GameTableModel(QAbstractItemModel):
         }
 
         roots: List[GameNode] = []
+        hidden_roms: List[str] = []
         for g in games:
             node = nodes_by_rom[g.get("rom_name", "")]
             parent_rom = g.get("parent_rom") or ""
             parent_node = nodes_by_rom.get(parent_rom) if g.get("is_clone") else None
 
             if parent_node:
+                if self._hide_clones:
+                    # Solo se ocultan clones cuya versión original está en la lista;
+                    # un clon sin padre visible sigue apareciendo como raíz.
+                    hidden_roms.append(g.get("rom_name", ""))
+                    continue
                 node.parent = parent_node
                 parent_node.children.append(node)
             else:
                 roots.append(node)
 
+        for rom_name in hidden_roms:
+            nodes_by_rom.pop(rom_name, None)
         self._nodes_by_rom = nodes_by_rom
         self._root_nodes = roots
         self._sort_nodes_recursive(self._root_nodes)
 
     def set_games(self, games: List[Dict[str, Any]]):
         self.beginResetModel()
+        self._games = games
         self._build_tree(games)
         self.endResetModel()
+
+    @property
+    def hide_clones(self) -> bool:
+        return self._hide_clones
+
+    def set_hide_clones(self, hide: bool) -> None:
+        if hide != self._hide_clones:
+            self._hide_clones = hide
+            self.set_games(self._games)
+
+    def refresh_game(self, rom_name: str) -> None:
+        """Repinta la fila de un juego cuyos datos cambiaron en memoria."""
+        node = self._nodes_by_rom.get(rom_name)
+        if node is None:
+            return
+        siblings = node.parent.children if node.parent else self._root_nodes
+        row = siblings.index(node)
+        self.dataChanged.emit(
+            self.createIndex(row, 0, node),
+            self.createIndex(row, len(self.COLUMNS) - 1, node),
+        )
+
+    def game_count(self) -> int:
+        """Juegos visibles en el modelo (raíces + clones anidados)."""
+        return len(self._nodes_by_rom)
 
     def clear_icon_cache(self):
         """Invalida los iconos cuando cambia la disponibilidad o estado de las ROMs."""
@@ -201,9 +282,16 @@ class GameTableModel(QAbstractItemModel):
             elif col == 5:
                 return game.get("driver", "neogeo/neogeo.cpp")
             elif col == 6:
-                return "Yes" if game.get("has_rom") else "No"
+                return self._rom_display(game)
             elif col == 7:
                 return game.get("parent_rom", "") or ("Yes" if game.get("is_clone") else "")
+            elif col == 8:
+                plays = int(game.get("play_count") or 0)
+                return str(plays) if plays else ""
+            elif col == 9:
+                return self._last_played_display(game)
+            elif col == 10:
+                return self.format_play_time(game.get("play_time_seconds") or 0)
 
         elif role == Qt.ItemDataRole.DecorationRole and col == 0:
             rom_name = game.get("rom_name", "")
@@ -214,12 +302,16 @@ class GameTableModel(QAbstractItemModel):
             return self._text_alignment(col)
 
         elif role == Qt.ItemDataRole.ForegroundRole:
-            if col == 6:  # Columna ROM (Yes/No)
-                return QColor("#10b981") if game.get("has_rom") else QColor("#ef4444")
+            if col == 6:  # Columna ROM (Good/Best available/Bad/Yes/No)
+                if not game.get("has_rom"):
+                    return QColor("#ef4444")
+                return QColor(self._VERIFY_COLORS.get(str(game.get("verify_status") or ""), "#10b981"))
             if col == 0 and game.get("has_rom") and game.get("driver_status") == "preliminary":
                 return QColor("#ef4444")  # Driver preliminary/no jugable (misma convención de color que MAMEP)
 
         return None
+
+    _VERIFY_COLORS = {"good": "#10b981", "bestavailable": "#f59e0b", "bad": "#f97316"}
 
     # Colores de estado de emulación (misma convención que MAMEP/MAMEUI, tomada del atributo status de -listxml)
     _STATUS_COLORS = {
@@ -461,6 +553,8 @@ class GameTableView(QTreeView):
     def set_column_hidden(self, column: int, hidden: bool) -> None:
         if column == 0 or column >= self.model().columnCount():
             return  # Description siempre visible
+        if not hidden and column in getattr(self.model(), "DISABLED_COLUMNS", ()):
+            return
         if hidden and not self.isColumnHidden(column):
             self._hidden_widths[column] = self.columnWidth(column)
             self.setColumnHidden(column, True)
@@ -481,6 +575,8 @@ class GameTableView(QTreeView):
             return
         menu = QMenu(self)
         for column in range(1, model.columnCount()):
+            if column in getattr(model, "DISABLED_COLUMNS", ()):
+                continue
             action = QAction(model.COLUMNS[column], menu)
             action.setCheckable(True)
             action.setChecked(not self.isColumnHidden(column))

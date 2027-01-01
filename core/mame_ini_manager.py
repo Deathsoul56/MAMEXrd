@@ -3,6 +3,8 @@ from pathlib import Path
 from typing import Optional
 from core.ini_base import IniKeyValueStore
 from utils.path_helper import PathHelper
+from utils.logger import get_logger
+log = get_logger(__name__)
 
 class MAMEIniManager(IniKeyValueStore):
     """
@@ -34,7 +36,7 @@ class MAMEIniManager(IniKeyValueStore):
                         creationflags=subprocess.CREATE_NO_WINDOW
                     )
                 except Exception as e:
-                    print(f"Error generando {self.ini_filename}: {e}")
+                    log.error(f"Error generating {self.ini_filename}: {e}")
         return self.ini_path.exists()
 
     def load_ini(self):
@@ -54,7 +56,7 @@ class MAMEIniManager(IniKeyValueStore):
                     if parsed:
                         self.settings[parsed[0]] = parsed[1]
         except Exception as e:
-            print(f"Error loading mame.ini: {e}")
+            log.error(f"Error loading mame.ini: {e}")
 
     def save(self) -> bool:
         """Escribe los cambios actualizados en el archivo .ini."""
@@ -81,8 +83,8 @@ class MAMEIniManager(IniKeyValueStore):
             with open(self.ini_path, "w", encoding="utf-8") as f:
                 f.writelines(new_lines)
 
-            print(f"{self.ini_filename} guardado exitosamente en: {self.ini_path}")
+            log.info(f"{self.ini_filename} saved to: {self.ini_path}")
             return True
         except Exception as e:
-            print(f"Error guardando {self.ini_filename}: {e}")
+            log.error(f"Error saving {self.ini_filename}: {e}")
             return False

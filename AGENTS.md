@@ -60,6 +60,7 @@ MAMEXrd/
 * **Python 3.10+**: Usar `type hints` explícitos en funciones y métodos.
 * **Separación de Capas**: La interfaz de usuario (`ui/`) no debe ejecutar consultas SQL directas ni invocar subprocessos; debe comunicarse a través del controlador/gestor (`core/` y `database/`).
 * **Manejo de Excepciones**: Capturar errores con try-except explícitos y loguear mensajes comprensibles sin crash de la app.
+* **Pruebas**: viven en `tests/` (`unittest`, Qt en modo `offscreen`). Ejecutarlas antes de cada commit con `python -m unittest discover -s tests`. Toda función nueva debe añadir su prueba.
 
 ## 4. Control de Versiones (Git)
 

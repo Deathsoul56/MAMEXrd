@@ -3,6 +3,8 @@ from typing import Optional
 import xml.etree.ElementTree as ET
 from core.ini_base import IniKeyValueStore
 from utils.path_helper import PathHelper
+from utils.logger import get_logger
+log = get_logger(__name__)
 
 
 class GameIniManager(IniKeyValueStore):
@@ -38,7 +40,7 @@ class GameIniManager(IniKeyValueStore):
                     if parsed:
                         self.settings[parsed[0]] = parsed[1]
         except Exception as e:
-            print(f"Error loading {self.ini_filename}: {e}")
+            log.error(f"Error loading {self.ini_filename}: {e}")
 
     def clear(self, key: str):
         """Quita el override de una clave: el juego vuelve a heredar el valor global de mame.ini."""
@@ -61,7 +63,7 @@ class GameIniManager(IniKeyValueStore):
                 f.writelines(lines)
             return True
         except Exception as e:
-            print(f"Error guardando {self.ini_filename}: {e}")
+            log.error(f"Error saving {self.ini_filename}: {e}")
             return False
 
     def sync_cfg_view(self, view_name: Optional[str], target_index: int = 0) -> bool:
@@ -104,5 +106,5 @@ class GameIniManager(IniKeyValueStore):
             tree.write(cfg_path, encoding="utf-8", xml_declaration=True)
             return True
         except Exception as e:
-            print(f"Error sincronizando cfg/{self.rom_name}.cfg: {e}")
+            log.error(f"Error syncing cfg/{self.rom_name}.cfg: {e}")
             return False

@@ -10,7 +10,9 @@ from PyQt6.QtCore import QThread, pyqtSignal
 
 from database.db_manager import DatabaseManager
 from utils.path_helper import PathHelper
+from utils.logger import get_logger
 
+log = get_logger(__name__)
 
 CATALOG_FINGERPRINT_KEY = "mame_catalog_fingerprint"
 
@@ -157,9 +159,11 @@ class RomsetImportThread(QThread):
                     self._stop_process(process)
                     raise
         except Exception as exc:
+            log.exception("Catalog import failed")
             self.import_error.emit(f"Error importing the catalog: {exc}")
             return
 
+        log.info("Catalog import finished: %d games", count)
         self.import_finished.emit(count)
 
     @staticmethod

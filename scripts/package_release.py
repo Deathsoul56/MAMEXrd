@@ -65,6 +65,25 @@ def check_changelog(version: str) -> None:
         )
 
 
+def release_notes(version: str) -> str:
+    """Devuelve el texto de la sección `## vX.Y` de CHANGES.md (sin el encabezado)."""
+    changes = (REPO_ROOT / "CHANGES.md").read_text(encoding="utf-8")
+    match = re.search(
+        rf"^##\s+v{re.escape(version)}\b[^\n]*\n(.*?)(?=^##\s|\Z)", changes, re.MULTILINE | re.DOTALL
+    )
+    if not match:
+        raise SystemExit(f"CHANGES.md has no section '## v{version}'.")
+    return match.group(1).strip() + "\n"
+
+
+def check_tag(tag: str, version: str) -> None:
+    if tag.lstrip("vV") != version:
+        raise SystemExit(
+            f"Tag '{tag}' does not match the app version v{version} (utils/version.py). "
+            "Run scripts/bump_version.py and commit before tagging."
+        )
+
+
 def find_exe(build_dir: Path) -> Path:
     candidate = build_dir / "MAMEXrd.exe"
     if candidate.is_file():
@@ -81,12 +100,23 @@ def main() -> None:
     parser.add_argument("--build-dir", default="build", help="Nuitka output directory (default: build)")
     parser.add_argument("--arch", default="win64", help="Archive name suffix (default: win64)")
     parser.add_argument("--build", action="store_true", help="Compile the .exe with Nuitka before packaging")
+    parser.add_argument("--build-only", action="store_true", help="Compile the .exe and stop (used by CI)")
+    parser.add_argument("--check-tag", default=None, metavar="TAG", help="Fail if TAG does not match the app version")
+    parser.add_argument("--notes", default=None, metavar="FILE", help="Write this version's CHANGES.md section to FILE")
     args = parser.parse_args()
 
     version = args.version or detect_version()
+    if args.check_tag:
+        check_tag(args.check_tag, version)
     check_changelog(version)
-    if args.build:
+    if args.notes:
+        Path(args.notes).write_text(release_notes(version), encoding="utf-8")
+        print(f"Release notes written to {args.notes}")
+        return
+    if args.build or args.build_only:
         subprocess.run(build_command(version), cwd=REPO_ROOT, check=True)
+    if args.build_only:
+        return
     build_dir = (REPO_ROOT / args.build_dir).resolve()
     exe_path = find_exe(build_dir)
 

@@ -10,6 +10,8 @@ from core.favorites_file import (
 )
 from database.db_manager import DatabaseManager
 from utils.path_helper import PathHelper
+from utils.logger import get_logger
+log = get_logger(__name__)
 
 
 class FavoritesSyncManager:
@@ -36,7 +38,7 @@ class FavoritesSyncManager:
             except OSError as exc:
                 self.db_manager.favorites_export_paused = True
                 self.last_error = str(exc)
-                print(f"Could not read Favorites.ini: {exc}")
+                log.error(f"Could not read Favorites.ini: {exc}")
                 return "deferred"
 
         db_roms = self.db_manager.get_favorite_roms()
@@ -72,7 +74,7 @@ class FavoritesSyncManager:
             self._create_backups(db_roms)
         except OSError as exc:
             self.db_manager.favorites_export_paused = True
-            print(f"Could not create the backups: {exc}")
+            log.error(f"Could not create the backups: {exc}")
             return "deferred"
 
         if choice in {"file", "merge"}:

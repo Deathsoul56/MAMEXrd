@@ -26,11 +26,17 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
 
+      - name: Check the tag matches the app version
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        run: python scripts/package_release.py --check-tag "${{ github.ref_name }}" --notes release-notes.md
+
+      - name: Run tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests
+
       - name: Build MAMEXrd.exe with Nuitka
-        run: >
-          python -m nuitka --standalone --onefile --enable-plugin=pyqt6
-          --windows-console-mode=disable --windows-icon-from-ico=resources\MAMEX.ico
-          --output-dir=build --output-filename=MAMEXrd.exe --assume-yes-for-downloads main.py
+        run: python scripts/package_release.py --build-only
 
       - name: Upload unsigned executable
         id: upload-unsigned
@@ -115,4 +121,6 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" (Get-Item MAMEXrd-v*-win64.zip).FullName --title "${{ github.ref_name }}" --generate-notes
+        run: |
+          python scripts/package_release.py --notes release-notes.md
+          gh release create "${{ github.ref_name }}" (Get-Item MAMEXrd-v*-win64.zip).FullName --title "MAMEXrd ${{ github.ref_name }}" --notes-file release-notes.md

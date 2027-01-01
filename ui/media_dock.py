@@ -11,6 +11,8 @@ from core.dat_parser import DATIndexTask
 from core.image_loader import MediaImageTask
 from database.db_manager import DatabaseManager
 from utils.path_helper import PathHelper
+from utils.logger import get_logger
+log = get_logger(__name__)
 
 
 class ScalableImageLabel(QLabel):
@@ -306,7 +308,7 @@ class InfoDockWidget(QDockWidget):
     def _on_dat_error(self, result: dict):
         self._dat_tasks.discard(result["task"])
         self._dat_errors[result["filename"]] = result["error"]
-        print(f"Error indexando {result['filename']}: {result['error']}")
+        log.error(f"Error indexing {result['filename']}: {result['error']}")
         self._update_active_info()
 
     def update_info(self, rom_name: str, driver_info: str = ""):

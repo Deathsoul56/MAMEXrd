@@ -5,6 +5,8 @@ from PyQt6.QtCore import QObject, QRunnable, pyqtSignal, pyqtSlot
 
 from database.db_manager import DatabaseManager
 from utils.path_helper import PathHelper
+from utils.logger import get_logger
+log = get_logger(__name__)
 
 
 class DATParser:
@@ -56,7 +58,7 @@ class DATParser:
         try:
             self.entries = self.parse_file(self.dat_path)
         except Exception as exc:
-            print(f"Error parseando {self.dat_path.name}: {exc}")
+            log.error(f"Error parsing {self.dat_path.name}: {exc}")
 
     def get_info(self, rom_name: str) -> Optional[str]:
         """Obtiene la información asociada a una ROM."""

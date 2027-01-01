@@ -57,7 +57,7 @@ class MAMESettingsDialog(QDialog):
     def _combo(self, key: str, options, form: QFormLayout, label: str, manager=None):
         manager = manager or self.ini_manager
         combo = QComboBox()
-        combo.setEditable(True)
+        combo.setEditable(False)  # solo se elige de la lista; escribir una letra salta a la opción
         combo.addItems(options)
         form.addRow(label, combo)
         self._widgets[f"{manager.ini_filename}:{key}"] = ("combo", combo, manager, key)
@@ -313,7 +313,12 @@ class MAMESettingsDialog(QDialog):
             elif kind in ("str", "combo"):
                 value = manager.get(key, "")
                 if kind == "combo":
-                    widget.setCurrentText(value)
+                    # Un valor existente que no está en la lista se conserva como opción
+                    # extra, para no sobrescribirlo sin querer al guardar.
+                    if value and widget.findText(value) < 0:
+                        widget.addItem(value)
+                    if value:
+                        widget.setCurrentText(value)
                 else:
                     widget.setText(value)
 

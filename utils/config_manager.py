@@ -3,6 +3,8 @@ import base64
 from pathlib import Path
 from typing import List, Optional, Tuple
 from utils.path_helper import PathHelper
+from utils.logger import get_logger
+log = get_logger(__name__)
 
 class ConfigManager:
     """
@@ -22,7 +24,7 @@ class ConfigManager:
             try:
                 self.config.read(self.ini_path, encoding="utf-8")
             except Exception as e:
-                print(f"Error leyendo {self.ini_path}: {e}")
+                log.error(f"Error reading {self.ini_path}: {e}")
 
         if "General" not in self.config:
             self.config["General"] = {}
@@ -33,7 +35,7 @@ class ConfigManager:
             with open(self.ini_path, "w", encoding="utf-8") as f:
                 self.config.write(f)
         except Exception as e:
-            print(f"Error guardando {self.ini_path}: {e}")
+            log.error(f"Error saving {self.ini_path}: {e}")
 
     def get_mame_path(self) -> Optional[Path]:
         """Obtiene la ruta guardada de mame.exe."""
@@ -145,6 +147,24 @@ class ConfigManager:
         if "Table" not in self.config:
             self.config["Table"] = {}
         self.config["Table"]["hidden_columns"] = ",".join(str(c) for c in columns)
+        self.save_config()
+
+    def get_hide_clones(self) -> bool:
+        return self.config.getboolean("Table", "hide_clones", fallback=False)
+
+    def set_hide_clones(self, hide: bool):
+        if "Table" not in self.config:
+            self.config["Table"] = {}
+        self.config["Table"]["hide_clones"] = "true" if hide else "false"
+        self.save_config()
+
+    def get_grid_view(self) -> bool:
+        return self.config.getboolean("Table", "grid_view", fallback=False)
+
+    def set_grid_view(self, enabled: bool):
+        if "Table" not in self.config:
+            self.config["Table"] = {}
+        self.config["Table"]["grid_view"] = "true" if enabled else "false"
         self.save_config()
 
     def get_expanded_roms(self) -> List[str]:

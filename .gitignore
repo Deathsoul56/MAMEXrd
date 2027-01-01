@@ -30,6 +30,7 @@ share/python-wheels/
 MANIFEST
 *.spec
 
+nuitka-crash-report.xml
 # PyInstaller / Nuitka outputs
 *.manifest
 *.spec
@@ -66,3 +67,9 @@ folders/
 
 Legacy
 docs
+
+logs/
+
+# Local release artifacts (the official zip is built and published by GitHub Actions)
+MAMEXrd-v*-win64.zip
+MAMEXrd-v*-win64/
