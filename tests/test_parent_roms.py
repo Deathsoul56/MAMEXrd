@@ -228,6 +228,26 @@ class ParentRomWindowTests(unittest.TestCase):
         self.assertEqual(library.category_label("available", "playable"), "Available (With Clones)")
         window.close()
 
+    def test_new_rom_shows_its_available_icon_after_the_first_scan(self):
+        window = _loaded(MainWindow())
+        model = window.table_model
+        row = next(r for r in range(model.rowCount()) if model.data(model.index(r, 1)) == "x")
+
+        def square_color() -> str:
+            icon = model.data(model.index(row, 0), Qt.ItemDataRole.DecorationRole)
+            return icon.pixmap(icon.availableSizes()[0]).toImage().pixelColor(7, 12).name()
+
+        self.assertEqual(square_color(), "#6b7280")  # sin archivo: gris
+        with self.db.connection() as conn:
+            conn.execute("UPDATE games SET has_rom = 1 WHERE rom_name = 'x'")
+        window._on_audit_finished(1)
+        square_color()  # la tabla se repinta con los datos viejos mientras la carga sigue en curso
+        self.assertTrue(window.wait_for_games())
+        QTest.qWait(50)
+        row = next(r for r in range(model.rowCount()) if model.data(model.index(r, 1)) == "x")
+        self.assertNotEqual(square_color(), "#6b7280")
+        window.close()
+
     def test_scan_does_not_start_verification(self):
         window = _loaded(MainWindow())
         with patch.object(window, "_start_verification") as start:

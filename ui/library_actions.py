@@ -74,8 +74,6 @@ class LibraryActionsMixin:
         self.verify_thread.start()
 
     def _on_verify_finished(self, counts: dict):
-        self.table_model.clear_icon_cache()
-        self.grid_model.reset_thumbnails()
         if not any(counts.values()):
             self.statusbar.showMessage("Nothing to verify. Scan your ROMs first (F5).", 8000)
         else:
@@ -121,8 +119,6 @@ class LibraryActionsMixin:
     def _on_audit_finished(self, count: int):
         try:
             self.statusbar.showMessage(f"Scan completed. Found {count} ROMs. Press F6 to verify them with MAME.", 8000)
-            self.table_model.clear_icon_cache()
-            self.grid_model.reset_thumbnails()
             self.media_dock.refresh_media()
             self._load_games()
         finally:
@@ -171,7 +167,6 @@ class LibraryActionsMixin:
 
     def _on_import_full_romset_finished(self, count: int):
         self.statusbar.showMessage(f"Full romset imported: {count} games.", 5000)
-        self.table_model.clear_icon_cache()
         self._sync_favorites()
         self._load_games()
         self.folder_dock.reload_tree()

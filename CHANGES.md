@@ -23,6 +23,7 @@
 - Rendimiento con catálogos de 43.000 juegos: la ventana aparece en ~0,4 s y el catálogo se carga en segundo plano ("Loading games..."); marcar/desmarcar un favorito pasa de ~2,3 s a ~30 ms (ya no recarga todo); el árbol de la tabla, las regiones por título y la caché de iconos (ahora acotada) dejan de hacer búsquedas lineales.
 - Mantenimiento interno: las categorías del Folder List (nombres, filtros y etiquetas) viven en un solo módulo (`core/library.py`) en vez de repetirse entre el árbol y la ventana; las tres cachés de imágenes comparten una misma implementación LRU (`utils/lru_cache.py`); el flujo de escaneo/verificación/importación sale de `main_window.py` a `ui/library_actions.py`. Sin cambios de comportamiento.
 - La columna **ROM** vuelve a ser solo Yes/No (disponible o no, incluidos los clones que usan el zip del padre) y el resultado de MAME pasa a una columna propia, **Verified** (Good / Best available / Bad, vacía si no se ha verificado), ordenable y con color. Quien ya tenía una disposición de columnas guardada la conserva: la nueva columna se inserta sin mover anchos ni columnas ocultas.
+- Corregido: tras añadir una ROM, el primer F5 la dejaba en gris (el icono se cacheaba con los datos viejos mientras la carga asíncrona seguía en curso) y hacía falta pulsarlo otra vez. Ahora los iconos y miniaturas se descartan cuando llega el catálogo recargado.
 
 ## v0.3 (2026-12-26)
 

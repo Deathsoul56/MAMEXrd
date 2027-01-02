@@ -506,6 +506,10 @@ class MainWindow(LibraryActionsMixin, QMainWindow):
         self._load_task = None
         self.all_games = games
         self._games_by_rom = {game["rom_name"]: game for game in games}
+        # Los iconos se descartan aquí y no al terminar el escaneo: mientras la carga estaba en curso la tabla
+        # seguía pintando datos viejos y habría cacheado el icono gris de una ROM que ya existe.
+        self.table_model.clear_icon_cache()
+        self.grid_model.reset_thumbnails()
         if self.search_bar.text().strip():
             self._apply_search()
         else:
